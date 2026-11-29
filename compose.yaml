@@ -1,6 +1,6 @@
 x-app: &app
   build: .
-  env_file: .env
+  env_file: ${SELLHUB_ENV_FILE:-.env}
   environment:
     POSTGRES_HOST: db
     PRIVATE_MEDIA_ROOT: /srv/media
@@ -36,6 +36,7 @@ services:
     restart: unless-stopped
   migrate:
     <<: *app
+    networks: [private]
     command: ["python", "manage.py", "migrate", "--noinput"]
     depends_on:
       db:
@@ -66,6 +67,7 @@ services:
     restart: unless-stopped
   beat:
     <<: *app
+    networks: [private]
     command: ["celery", "-A", "config", "beat", "--loglevel=WARNING", "--schedule=/var/lib/sellhub/celerybeat-schedule"]
     depends_on:
       migrate:

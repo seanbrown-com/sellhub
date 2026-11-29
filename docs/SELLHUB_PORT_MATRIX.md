@@ -20,4 +20,20 @@ Target: `seanbrown-com/sellhub` baseline `8e4abdc` (README, MIT license and giti
 | `Dockerfile`, `docker-compose.yml`, `README.md`, `docs/CONNECT-EBAY-ETSY.md` | Next.js, SQLite, persistent uploads, optional reverse proxy, Playwright worker | Django/Gunicorn, PostgreSQL, Redis, Celery, private media and backup |
 | `tests/db/`, `tests/lib/`, `tests/fb-worker/`, `tests/smoke.test.ts` | Models, auth, photos, mocked adapters, inbox parser, Facebook row parsing, dashboard calculations | pytest-django and mocked HTTP contract coverage. Facebook parsing intentionally outside the supported workflow. |
 
-Implementation and validation status will be updated alongside each milestone.
+
+## Implementation and verification
+
+| Area | Django implementation | Status and coverage |
+|---|---|---|
+| Dashboard, search and inventory | `resale/views.py`, `resale/forms.py`, `templates/resale/dashboard.html`, `templates/resale/item_rows.html` | Ported. Owner-scoped dashboard and CSV, filters for title/SKU/tags/category/status. Browser/HX coverage. Drafts are deletable. Inventory with history is archived. |
+| Item and photo management | `resale/models.py`, `resale/inventory.py`, `resale/media.py`, `templates/resale/detail.html` | Ported and hardened. Initial title/price are optional. One physical unit, encrypted marketplace credentials, photo validation, ordering, private access and time-limited API delivery. Upload, EXIF, ownership and signed delivery tests. |
+| Seller connections | `resale/credentials.py`, `templates/resale/connections.html` | eBay and Etsy OAuth, Etsy PKCE, Reverb PAT with verified shop, account-specific encryption and disconnect. OAuth endpoint wiring and account setup require provider credentials for acceptance. Facebook cookie import omitted. |
+| eBay and Etsy | `resale/providers/ebay.py`, `resale/providers/etsy.py`, `resale/drafts.py` | Implemented, HTTP fixtures verified. US policies, approved taxonomy, maker eligibility and photo order. The sandbox and production sellers still need end-to-end provider validation. |
+| Reverb | `resale/providers/reverb.py` | New adapter. HTTP fixtures cover shop/SKU ownership, draft, activation and ending. Public research read-back verified separately. Seller writes require account-specific sandbox or live validation. |
+| Facebook and other assisted channels | `resale/channels.py`, `resale/operations.py`, `templates/resale/previews.html` | Assisted. Strict item URL capture, ZIP photos/copy export and owner-confirmed ending. Facebook automation and cookie imports intentionally omitted. |
+| Delisting and reconciliation | `resale/operations.py`, `resale/tasks.py`, `templates/resale/progress.html` | Implemented. Tested duplicate sale triggers on PostgreSQL, in-flight publication, independent checks, 404/timeout and manual correction. eBay sold-quantity and Reverb sold-state evidence can trigger the workflow on a status check. No background claim of complete marketplace coverage. |
+| Buyer inbox | `resale/inbox.py`, `templates/resale/inbox.html` | Partial parity. eBay incoming messages use the Trading API and fixtures. Facebook history and all replies remain in the marketplace. |
+| Recognition, approval and pricing | `resale/recognition.py`, `resale/pricing.py`, `resale/drafts.py`, `templates/resale/pricing.html` | Added. Photo evidence, human review, immutable approved facts, categorized prices, editable drafts and USD floor. Mocked structured AI and independently exercised public Reverb listing-state classification. |
+| Deploy, export, backup | `compose.yaml`, `Dockerfile`, `deploy/backup.sh`, `docs/DEPLOYMENT.md` | Ported. PostgreSQL/Redis/Gunicorn/Celery startup and private media volume, CSV and coordinated media/database backup. No legacy database supplied. |
+
+See [test report and remaining limits](TEST_REPORT.md).

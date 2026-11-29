@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up Sell Hub PostgreSQL and private media
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sellhub
+ExecStart=/opt/sellhub/deploy/backup.sh /var/backups/sellhub

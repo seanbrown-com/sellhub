@@ -1,0 +1,28 @@
+# Marketplace integrations
+
+The inventory shows independently verified marketplace state for direct listings and owner-reported state for assisted listings. A connection proves account identity. It does not establish that the account can publish every item. The connector fixtures cover the contract locally. Provider sandbox and production writes still need authorized accounts.
+
+| Marketplace | Mode | Setup and evidence |
+|---|---|---|
+| **eBay US** | Direct | Set `EBAY_ENV=sandbox` or `production`, the matching app keys, and `EBAY_RUNAME`. Configure the applicable RuName accepted URL as `https://your-host/oauth/ebay/callback/`. In Settings, connect the seller account. Supply an enabled US merchant location key and US fulfillment, payment and return policy IDs. Use an eBay US leaf category, approved condition and required item specifics. The worker verifies location, policies and taxonomy, writes an inventory item and offer, publishes and reads the offer back. A confirmed positive sold quantity can initiate the sale workflow after a status check. Withdrawal is verified by the state of the offer. |
+| **Reverb** | Direct for eligible music gear | Select the environment with `REVERB_ENV`. Create a personal access token with `public`, `read_listings` and `write_listings`. Enter the expected numeric shop ID and shop URL slug. The API must confirm both. Use current category and condition UUIDs and a shipping profile for the connected shop. A SKU lookup precedes creation. The worker verifies that the new listing is a shop-owned draft before activating it, then checks for a live listing and public item URL. An ending sets inventory to zero and requires independent read-back. |
+| **Etsy** | Direct with eligibility review | Set `ETSY_CLIENT_ID` and `ETSY_CLIENT_SECRET`. Register the exact `https://your-host/oauth/etsy/callback/` redirect. Connect a USD shop. Enter a seller taxonomy ID, shipping and processing profile IDs, and accurate maker and date-of-manufacture fields. Seller-designed items require a disclosed production partner. Publication creates a draft, uploads the ordered photos and activates the listing. The worker verifies activity and deactivation. Ordinary used resale has no valid eligibility selection. |
+| **Facebook Marketplace** | Assisted | Prepare the channel copy and photos, finish posting yourself and register the exact listing link. End it on Facebook and confirm removal in Sell Hub. |
+| **Mercari, OfferUp, Vinted, Poshmark and Depop** | Assisted | Download the reviewed copy/photos or copy the description, then open the marketplace. Register the actual item URL after posting. Use the same checklist to record each ending. |
+
+[eBay Inventory API](https://developer.ebay.com/develop/api/sell/inventory_api) · [Reverb listing API](https://www.reverb-api.com/docs/create-listings) · [Reverb SKU and inventory workflow](https://www.reverb-api.com/docs/build-an-e-commerce-sync-integration) · [Etsy listing lifecycle](https://developers.etsy.com/documentation/tutorials/listings/) · [OfferUp posting rules](https://help.offerup.com/hc/en-us/articles/360031988292-Posting-Rules) · [Vinted terms](https://www.vinted.com/terms-and-conditions) · [Vinted Pro](https://pro-docs.svc.vinted.com/)
+
+## Sales, verification and recovery
+
+- **Mark sold** freezes the item immediately and creates a persistent sale batch. Each direct end checks the remote state before and after the write. Assisted or unresolved entries stay open until someone records their removal.
+- If a direct response times out, the worker performs bounded, read-only reconciliation. If the marketplace reports a listing still active after retries, end it in the seller dashboard. Then use **Check status** or **Confirm ended**. An Etsy create with an ambiguous response and no listing ID requires checking the shop's draft list for the approved title and SKU workflow before another approval.
+- Only a verified sale signal on an explicit status check or an owner confirmation records a sale. Automatic sale webhooks and ongoing status polling are out of scope for this release. Django's polling endpoint reports job progress from PostgreSQL.
+- The read-only inbox fetches up to 100 eBay message headers and requests message bodies in batches of 10. Access depends on the seller account and Trading API permissions. Facebook messages remain in Facebook. The app sends no buyer messages.
+
+## Pricing and AI
+
+- Reverb's public displayed sold amounts are evidence of displayed prices. eBay Browse is enabled only with production access and `EBAY_ENABLE_BROWSE=1`. eBay Marketplace Insights sold data requires separately approved access. Manual evidence and links are owner asserted. Every included comparable requires review, and only reviewed USD evidence of the same kind can enter that kind's range. The strategy range uses the low, median and high of a single evidence group with at least two matches. Published provider fee estimates and cross-currency conversions are unavailable.
+- Set `OPENAI_API_KEY`, a compatible multimodal structured-output model in `OPENAI_MODEL`, and the per-owner rolling limit in `AI_DAILY_ANALYSES`. Normalized selected photos go to OpenAI when the owner explicitly requests analysis. Human confirmation is required. Descriptions and channel previews are generated from confirmed details using templates and are editable.
+- The OpenAI cap is an analysis count, not a dollar limit. Set a provider budget for a separate cost control. Keep identifying information out of photos when possible.
+
+[eBay access and eligibility](https://developer.ebay.com/develop/get-started/get-started-on-a-buying-application) · [OpenAI structured outputs](https://openai.com/index/introducing-structured-outputs-in-the-api/)

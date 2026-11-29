@@ -1,11 +1,14 @@
 # Reference code map
 
-See [Sell Hub parity audit](SELLHUB_PORT_MATRIX.md) for individual files in the local MIT-licensed checkout. The Django application implements equivalent workflows from scratch. Git source version: `8566344f3c852fd56dc6f0f0ad48fd3c500aee70`.
+All inspected references are MIT licensed. The implementations use the workflows below with original Python, Django forms and templates. No reference project's source tree, mock results, browser automation, state files or runtime dependencies are bundled.
 
-| Reference | Files/workflow reviewed | Django use |
+| Read-only reference / exact source version | Source examined | Django counterpart and decision |
 |---|---|---|
-| [Resale Agent SkillHub](https://github.com/evanslyhan/resale-agent-skill-hub) | Broker recognition, card, price/floor and fuse skills | Separate observations from confirmed facts, prepare channel cards, and freeze publishing on sale |
-| [SynthShop](https://github.com/bounceconnection/synthshop) | `src/synthshop/integrations/reverb.py`, `src/synthshop/core/pricing.py`, `src/synthshop/integrations/openai_vision.py` | Shop identity check, match review, Reverb SKU lookup, draft and publish checkpoints |
-| [Marketplace Lister MCP](https://github.com/noobsplzwin/marketplace-lister-mcp) | Facebook listing form and photo workflow | Field guidance for owner-assisted posting |
-| [Vinted MCP](https://github.com/figurophobia/vinted-mcp) | Consumer client and listing workflow | No consumer internal API integration |
-| [Frogdrop](https://github.com/nowfrog/frogdrop) | Multichannel editor and batch preview | Per-channel editing and selected destinations |
+| [Sell Hub](https://github.com/Stathsh/sell-hub-public/tree/8566344f3c852fd56dc6f0f0ad48fd3c500aee70) | Source, tests, README, connector documentation and MIT notice in the separate local checkout | See [Sell Hub port matrix](SELLHUB_PORT_MATRIX.md) for file-level mapping. |
+| [Resale Agent SkillHub](https://github.com/evanslyhan/resale-agent-skill-hub/tree/9f51268e674d6966250f3f909f47791437b550ed) | `skills/broker-recognize/scripts/recognize.py`, `skills/broker-card/scripts/publish.py`, `skills/broker-price/scripts/research.py`, `skills/broker-fuse/scripts/fuse.py`, `skills/broker-delist/scripts/delist.py` | `resale/recognition.py` adopts evidence and questions. `resale/drafts.py` uses confirmed facts to generate channel cards. `resale/pricing.py` and `resale/operations.py` adopt the floor and sale freeze. Mock comps, local session sharing and inferred site success are excluded. |
+| [SynthShop](https://github.com/bounceconnection/synthshop/tree/357cc1f9005d394387d57b9f8781b9b7f6be7c52) | `src/synthshop/integrations/reverb.py`, `src/synthshop/core/pricing.py`, `src/synthshop/core/publishing.py`, `src/synthshop/integrations/openai_vision.py`, `tests/test_reverb.py` | `resale/providers/reverb.py` adapts verified shop ID/slug and authenticated SKU membership, with distinct draft and activation calls. `resale/tasks.py` persists write intent before requests and uses read-only recovery. `resale/pricing.py` distinguishes displayed sold evidence. Ending uses the documented Reverb inventory operation because SynthShop has no ending workflow. |
+| [Marketplace Lister MCP](https://github.com/noobsplzwin/marketplace-lister-mcp/tree/e24dd2630653d16dd5cd7f1ac5f0942fede98f87) | `README.md` and marketplace photo/field workflow | `resale/channels.py` and `templates/resale/previews.html` prepare assets for an owner to post. No browser controls or login imports. |
+| [Vinted MCP](https://github.com/figurophobia/vinted-mcp/tree/95233e41febeda64f5842d563ee572b7b04ee0ce) | `README.md`, `vinted_mcp/client.py` | Assisted Vinted listings use official marketplace links for owner posting. No consumer internal API use. |
+| [Frogdrop](https://github.com/nowfrog/frogdrop/tree/b312a13b9043eda78f51108c83db5b893e28502c) | `README.md`, multichannel editing and bulk selection workflow | `templates/resale/previews.html` supports channel-specific edits and selected approval in Django. |
+
+[Notices and asset licenses](../THIRD_PARTY_NOTICES.md)
