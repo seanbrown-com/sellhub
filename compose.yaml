@@ -1,0 +1,85 @@
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    POSTGRES_HOST: db
+    PRIVATE_MEDIA_ROOT: /srv/media
+    CELERY_BROKER_URL: redis://redis:6379/0
+  init: true
+  networks: [private, egress]
+
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sellhub}
+      POSTGRES_USER: ${POSTGRES_USER:-sellhub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes: [db:/var/lib/postgresql/data]
+    networks: [private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis:/data]
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+  migrate:
+    <<: *app
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    <<: *app
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports: ["${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8098}:8000"]
+    volumes: [media:/srv/media]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/healthz/', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+  worker:
+    <<: *app
+    command: ["celery", "-A", "config", "worker", "--loglevel=WARNING", "--concurrency=2"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes: [media:/srv/media:ro]
+    stop_grace_period: 250s
+    restart: unless-stopped
+  beat:
+    <<: *app
+    command: ["celery", "-A", "config", "beat", "--loglevel=WARNING", "--schedule=/var/lib/sellhub/celerybeat-schedule"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes: [beat:/var/lib/sellhub]
+    restart: unless-stopped
+volumes:
+  db:
+  redis:
+  media:
+  beat:
+networks:
+  private:
+    internal: true
+  egress:

@@ -1,0 +1,331 @@
+import uuid
+from decimal import Decimal
+
+from django.conf import settings
+from django.core.validators import MinValueValidator
+from django.db import models
+from django.db.models import Q
+from django.utils import timezone
+
+
+class Channel(models.TextChoices):
+    EBAY = "ebay", "eBay US"
+    REVERB = "reverb", "Reverb"
+    ETSY = "etsy", "Etsy"
+    FACEBOOK = "facebook", "Facebook Marketplace"
+    MERCARI = "mercari", "Mercari"
+    OFFERUP = "offerup", "OfferUp"
+    VINTED = "vinted", "Vinted"
+    POSHMARK = "poshmark", "Poshmark"
+    DEPOP = "depop", "Depop"
+
+
+class ItemStatus(models.TextChoices):
+    DRAFT = "draft", "Draft"
+    REVIEW = "identity_review", "Identity review"
+    PRICED = "priced", "Priced"
+    READY = "ready", "Ready"
+    PUBLISHING = "publishing", "Publishing"
+    ACTIVE = "active", "Active"
+    SOLD_PENDING = "sold_pending_delist", "Sold · endings pending"
+    SOLD_CLOSED = "sold_closed", "Sold · closed"
+    ATTENTION = "needs_attention", "Needs attention"
+    ARCHIVED = "archived", "Archived"
+
+
+class ItemKind(models.TextChoices):
+    COMPONENT = "computer_component", "Computer component"
+    GEAR = "music_gear", "Musical gear"
+    CLOTHING = "clothing", "Clothing"
+    OTHER = "other", "Other"
+
+
+class ListingState(models.TextChoices):
+    PUBLISHING = "publishing", "Publishing"
+    DRAFT = "draft", "Remote draft"
+    PENDING = "pending_verification", "Pending verification"
+    ACTIVE = "active", "Active"
+    ENDING = "ending", "Ending"
+    ENDED = "ended", "Ended"
+    SOLD = "sold", "Sold"
+    UNKNOWN = "unknown", "Unknown"
+    MANUAL = "requires_manual_action", "Manual action required"
+    FAILED = "failed", "Failed"
+    CANCELED = "canceled", "Canceled before publication"
+
+
+class OperationState(models.TextChoices):
+    QUEUED = "queued", "Queued"
+    RUNNING = "running", "Running"
+    PENDING = "pending_verification", "Pending verification"
+    VERIFIED = "verified", "Verified"
+    MANUAL = "manual_action", "Manual action required"
+    FAILED = "failed", "Failed"
+    CANCELED = "canceled", "Canceled"
+
+
+class OperationKind(models.TextChoices):
+    ANALYZE = "analyze", "Photo analysis"
+    RESEARCH = "research", "Price research"
+    PUBLISH = "publish", "Publish"
+    END = "end", "End"
+    SYNC = "sync", "Check status"
+    INBOX = "inbox", "Refresh eBay inbox"
+
+
+def money(**options):
+    return models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal("0"))], **options)
+
+
+def new_sku():
+    return f"SH-{uuid.uuid4().hex[:16].upper()}"
+
+
+class Item(models.Model):
+    FROZEN = {ItemStatus.SOLD_PENDING, ItemStatus.SOLD_CLOSED, ItemStatus.ARCHIVED}
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    sku = models.CharField(max_length=40, default=new_sku)
+    title = models.CharField(max_length=200, blank=True)
+    category = models.CharField(max_length=30, choices=ItemKind, default=ItemKind.OTHER)
+    condition = models.CharField(max_length=80, blank=True)
+    condition_notes = models.TextField(blank=True)
+    description = models.TextField(blank=True)
+    notes = models.TextField(blank=True)
+    cost = money(null=True, blank=True)
+    ask = money(null=True, blank=True)
+    floor = money(null=True, blank=True)
+    status = models.CharField(max_length=24, choices=ItemStatus, default=ItemStatus.DRAFT)
+    facts = models.JSONField(default=dict, blank=True)
+    revision = models.PositiveIntegerField(default=0)
+    version = models.PositiveIntegerField(default=0)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    tags = models.ManyToManyField("Tag", blank=True)
+
+    class Meta:
+        ordering = ["-updated_at", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "sku"], name="owner_sku_unique"),
+            models.CheckConstraint(condition=Q(floor__isnull=True) | Q(ask__isnull=True) | Q(ask__gte=models.F("floor")),
+                                   name="item_ask_above_floor"),
+        ]
+
+    @property
+    def frozen(self):
+        return self.status in self.FROZEN
+
+    def __str__(self):
+        return self.title or "Untitled item"
+
+
+class Tag(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    name = models.CharField(max_length=48)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["owner", "name"], name="owner_tag_unique")]
+
+
+class Photo(models.Model):
+    class Purpose(models.TextChoices):
+        FRONT = "front", "Front"
+        BACK = "back", "Back"
+        LABEL = "label", "Label or barcode"
+        FLAW = "flaw", "Flaw"
+        ACCESSORY = "accessory", "Accessory"
+        OTHER = "other", "Other"
+
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="photos")
+    image = models.FileField(upload_to="items/%Y/%m")
+    digest = models.CharField(max_length=64)
+    position = models.PositiveSmallIntegerField()
+    purpose = models.CharField(max_length=12, choices=Purpose, default=Purpose.OTHER)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["position", "pk"]
+        constraints = [models.UniqueConstraint(fields=["item", "digest"], name="unique_photo_digest")]
+
+
+class Analysis(models.Model):
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="analyses")
+    revision = models.PositiveIntegerField()
+    provider = models.CharField(max_length=20, default="openai")
+    model = models.CharField(max_length=80)
+    photo_hashes = models.JSONField(default=list)
+    proposal = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PriceSnapshot(models.Model):
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="price_snapshots")
+    revision = models.PositiveIntegerField()
+    ask = money(null=True, blank=True)
+    floor = money(null=True, blank=True)
+    strategy = models.CharField(max_length=12, blank=True)
+    evidence = models.JSONField(default=dict)
+    research_notes = models.JSONField(default=list)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["item", "revision"], name="unique_price_revision")]
+
+
+class ComparableKind(models.TextChoices):
+    SALE = "confirmed_sale", "Confirmed transaction"
+    SOLD = "sold_display", "Displayed as sold"
+    ASK = "active_ask", "Active asking price"
+    MANUAL = "manual", "Owner-entered evidence"
+
+
+class Comparable(models.Model):
+    snapshot = models.ForeignKey(PriceSnapshot, on_delete=models.CASCADE, related_name="comparables")
+    provider = models.CharField(max_length=24)
+    source_id = models.CharField(max_length=140)
+    url = models.URLField(max_length=800)
+    title = models.CharField(max_length=300)
+    identity = models.JSONField(default=dict)
+    condition = models.CharField(max_length=100, blank=True)
+    amount = money()
+    shipping = money(null=True, blank=True)
+    currency = models.CharField(max_length=3)
+    kind = models.CharField(max_length=20, choices=ComparableKind)
+    match_reason = models.CharField(max_length=300, blank=True)
+    included = models.BooleanField(default=False)
+    reviewed = models.BooleanField(default=False)
+    listed_at = models.DateTimeField(null=True, blank=True)
+    retrieved_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["snapshot", "provider", "source_id"],
+                                               name="unique_comparable_source")]
+
+
+class Connection(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    channel = models.CharField(max_length=12, choices=Channel)
+    account = models.CharField(max_length=160)
+    environment = models.CharField(max_length=12, default="production")
+    region = models.CharField(max_length=5, default="US")
+    encrypted_credentials = models.TextField(blank=True)
+    scopes = models.TextField(blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    enabled = models.BooleanField(default=True)
+    defaults = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "channel", "environment", "account"], name="unique_market_account"),
+            models.UniqueConstraint(fields=["owner", "channel"], condition=Q(enabled=True), name="unique_enabled_channel"),
+        ]
+
+
+class ListingDraft(models.Model):
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="drafts")
+    channel = models.CharField(max_length=12, choices=Channel)
+    revision = models.PositiveIntegerField()
+    snapshot = models.JSONField()
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Listing(models.Model):
+    CLOSED = {ListingState.ENDED, ListingState.SOLD, ListingState.CANCELED}
+    item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="listings")
+    channel = models.CharField(max_length=12, choices=Channel)
+    connection = models.ForeignKey(Connection, null=True, on_delete=models.PROTECT)
+    draft = models.OneToOneField(ListingDraft, null=True, on_delete=models.PROTECT)
+    remote_id = models.CharField(max_length=180, blank=True)
+    url = models.URLField(max_length=800, blank=True)
+    state = models.CharField(max_length=24, choices=ListingState)
+    observed_state = models.CharField(max_length=24, choices=ListingState, blank=True)
+    price = money(null=True, blank=True)
+    verification_source = models.CharField(max_length=16, blank=True)
+    last_verified_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True)
+    version = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["channel", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["item", "channel"],
+                                    condition=~Q(state__in=[ListingState.ENDED, ListingState.SOLD, ListingState.CANCELED]),
+                                    name="one_open_listing_per_channel"),
+            models.UniqueConstraint(fields=["connection", "remote_id"],
+                                    condition=~Q(remote_id=""), name="unique_account_remote_listing"),
+            models.UniqueConstraint(fields=["channel", "remote_id"], condition=Q(connection__isnull=True) & ~Q(remote_id=""),
+                                    name="unique_assisted_remote_listing"),
+        ]
+
+
+class Sale(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    item = models.ForeignKey(Item, on_delete=models.PROTECT, related_name="sales")
+    source = models.CharField(max_length=10, default="owner")
+    evidence = models.JSONField(default=dict)
+    channel = models.CharField(max_length=12, choices=Channel, blank=True)
+    price = money(null=True, blank=True)
+    confirmed_at = models.DateTimeField(auto_now_add=True)
+    canceled_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["item"], condition=Q(canceled_at__isnull=True),
+                                               name="one_confirmed_sale_per_item")]
+
+
+class Operation(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    item = models.ForeignKey(Item, on_delete=models.SET_NULL, null=True, related_name="operations")
+    listing = models.ForeignKey(Listing, on_delete=models.PROTECT, null=True, related_name="operations")
+    sale = models.ForeignKey(Sale, on_delete=models.PROTECT, null=True, related_name="operations")
+    kind = models.CharField(max_length=12, choices=OperationKind)
+    key = models.CharField(max_length=150, unique=True)
+    state = models.CharField(max_length=24, choices=OperationState, default=OperationState.QUEUED)
+    revision = models.PositiveIntegerField(default=0)
+    payload = models.JSONField(default=dict)
+    attempts = models.PositiveIntegerField(default=0)
+    next_at = models.DateTimeField(null=True, default=timezone.now)
+    lease = models.UUIDField(null=True)
+    lease_until = models.DateTimeField(null=True)
+    write_checkpoint = models.CharField(max_length=50, blank=True)
+    message = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "next_at"]), models.Index(fields=["state", "lease_until"])]
+
+
+class AuditEvent(models.Model):
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="activity")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    action = models.CharField(max_length=60)
+    source = models.CharField(max_length=16)
+    details = models.JSONField(default=dict)
+    at = models.DateTimeField(auto_now_add=True)
+
+
+class Thread(models.Model):
+    connection = models.ForeignKey(Connection, on_delete=models.CASCADE, related_name="threads")
+    remote_key = models.CharField(max_length=64)
+    subject = models.CharField(max_length=240)
+    updated_at = models.DateTimeField()
+    unread = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        constraints = [models.UniqueConstraint(fields=["connection", "remote_key"], name="unique_inbox_thread")]
+
+
+class Message(models.Model):
+    thread = models.ForeignKey(Thread, on_delete=models.CASCADE, related_name="messages")
+    remote_id = models.CharField(max_length=120)
+    body = models.TextField()
+    sent_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["sent_at"]
+        constraints = [models.UniqueConstraint(fields=["thread", "remote_id"], name="unique_inbox_message")]

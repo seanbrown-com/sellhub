@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private Sell Hub state and generated deployment files
+/private-media/
+/staticfiles/
+/backups/
+/celerybeat-schedule*
