@@ -1,0 +1,6 @@
+<div {% if working %}hx-get="{% url 'job' op.pk %}" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %} aria-live="polite">
+  <p><span class="pill {{ op.state }}">{{ op.get_state_display }}</span></p>
+  {% if op.message %}<p>{{ op.message }}</p>{% endif %}
+  {% if working %}<p class="muted">You can close this page. The job is saved.</p>{% endif %}
+  {% if not working and op.item %}<a class="button" href="{% url 'detail' op.item.pk %}">Review item</a>{% elif not working %}<a class="button" href="{% url 'inbox' %}">Open inbox</a>{% endif %}
+</div>

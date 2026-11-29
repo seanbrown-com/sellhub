@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}Activity · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'detail' item.pk %}">← {{ item }}</a>
+<div class="page-title"><div><h1>Item activity</h1><p class="muted">{{ item.sku }} · Revision {{ item.revision }}</p></div></div>
+{% if revisions %}<section class="panel narrow">
+  <h2>Confirmed details</h2>
+  {% for row in revisions %}
+  <details class="listing">
+    <summary>Revision {{ row.revision }} · {{ row.confirmed_at|date:"M j, Y H:i T" }}</summary>
+    <strong>{{ row.owner_facts.title }}</strong><p>{{ row.owner_facts.category }} · {{ row.owner_facts.condition }}</p>
+    <p class="preserve">{{ row.owner_facts.condition_notes }}</p>
+    <ul>{% for name, value in row.owner_facts.attributes.items %}<li>{{ name }} · {{ value }}</li>{% endfor %}</ul>
+    {% if row.owner_facts.description %}<p class="preserve">{{ row.owner_facts.description }}</p>{% endif %}
+  </details>
+  {% endfor %}
+</section>{% endif %}
+<section class="panel narrow">
+  <h2>Activity log</h2>
+  {% for event in events %}<article class="listing"><strong>{{ event.action }}</strong><small>{{ event.at|date:"M j, Y H:i T" }} · {{ event.source }}{% if event.details.channel %} · {{ event.details.channel }}{% endif %}{% if event.details.revision %} · Revision {{ event.details.revision }}{% endif %}</small></article>
+  {% empty %}<p>No activity recorded.</p>{% endfor %}
+</section>
+{% endblock %}

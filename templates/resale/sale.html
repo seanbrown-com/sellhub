@@ -1,0 +1,8 @@
+{% extends 'base.html' %}
+{% block title %}Sale progress · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'detail' item.pk %}">← {{ item }}</a>
+<div class="page-title"><div><h1>End remaining listings</h1><p class="muted">{{ item }} · Sale recorded {{ sale.confirmed_at|date:"M j, Y" }}</p></div></div>
+{% if sale.canceled_at %}<p class="notice">This sale was canceled. Current listing states are shown below.</p>{% endif %}
+<section class="panel narrow">{% include 'resale/progress.html' %}</section>
+{% endblock %}

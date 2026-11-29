@@ -1,0 +1,41 @@
+<section class="panel" id="pricing">
+  <h2>Comparable pricing</h2>
+  {% if not item.frozen %}
+  <form method="post" action="{% url 'research' item.pk %}">{% csrf_token %}<button>Find prices</button></form>
+  {% endif %}
+  {% if snapshot.research_notes %}<ul class="muted">{% for note in snapshot.research_notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+  {% if not snapshot.evidence.confirmed_sale or snapshot.evidence.confirmed_sale.count < 2 %}
+  <p class="notice">Completed-sale evidence is limited or unavailable. Asking and displayed sold prices are weaker evidence. You can set your own price.</p>
+  {% endif %}
+  {% if snapshot.evidence.strategies %}
+  {% with options=snapshot.evidence.strategies %}
+  <p>From reviewed {{ options.source }} evidence: quick ${{ options.quick }}, balanced ${{ options.balanced }}, patient ${{ options.patient }}.</p>
+  <p class="muted">Uses the low, median and high for one evidence type. Fees and shipping are excluded.</p>
+  {% endwith %}
+  {% endif %}
+  {% for kind, label, comparables, summary in buckets %}
+    <details {% if comparables %}open{% endif %}>
+      <summary>{{ label }} ({{ comparables|length }})</summary>
+      {% if summary %}<p>{{ summary.count }} reviewed USD sources · low ${{ summary.low }} · median ${{ summary.median }} · high ${{ summary.high }}</p>{% endif %}
+      <div class="flow">
+      {% for comp in comparables %}
+        <article class="comp">
+          <a href="{{ comp.url }}" target="_blank" rel="noreferrer">{{ comp.title }}</a>
+          <div><strong>{{ comp.currency }} {{ comp.amount }}</strong> · {{ comp.provider }} · {% if comp.condition %}{{ comp.condition }} · {% endif %}retrieved {{ comp.retrieved_at|date:"M j, Y" }}{% if comp.listed_at %} · listed {{ comp.listed_at|date:"M j, Y" }}{% endif %}</div>
+          {% if comp.match_reason %}<p class="muted">{{ comp.match_reason }}</p>{% endif %}
+          <span class="pill">{% if comp.included %}Included{% elif comp.reviewed %}Excluded{% else %}Needs review{% endif %}</span>
+          {% if not item.frozen %}<form method="post" action="{% url 'review_comparable' item.pk comp.pk %}" class="inline">{% csrf_token %}{% if comp.currency == "USD" and not comp.included %}<button name="decision" value="include">Include</button>{% endif %}{% if not comp.reviewed or comp.included %}<button name="decision" value="exclude">Exclude</button>{% endif %}</form>{% endif %}
+        </article>
+      {% empty %}<p class="muted">No sources in this category.</p>{% endfor %}
+      </div>
+    </details>
+  {% endfor %}
+  {% if not item.frozen %}
+  <details><summary>Add a linked comparable</summary>
+    <form method="post" action="{% url 'add_comparable' item.pk %}" class="fields">{% csrf_token %}{{ comp_form.as_p }}<div><button>Add source</button></div></form>
+  </details>
+  <form method="post" action="{% url 'price' item.pk %}" class="fields price-form">
+    {% csrf_token %}{{ price_form.as_p }}<div><button class="primary">Save USD ask and floor</button></div>
+  </form>
+  {% endif %}
+</section>

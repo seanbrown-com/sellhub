@@ -7,6 +7,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DEBUG = os.getenv("DJANGO_DEBUG") == "1"
 PRODUCTION = os.getenv("DJANGO_PRODUCTION") == "1"
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "")
+if PRODUCTION and DEBUG:
+    raise ImproperlyConfigured("Disable DJANGO_DEBUG in production.")
 if PRODUCTION and len(SECRET_KEY) < 50:
     raise ImproperlyConfigured("Set DJANGO_SECRET_KEY to at least 50 random characters.")
 SECRET_KEY = SECRET_KEY or "django-insecure-local-development-only"
@@ -16,6 +18,9 @@ SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if PRODUCTION else
 SECURE_SSL_REDIRECT = PRODUCTION
 SECURE_REDIRECT_EXEMPT = [r"^healthz/$"]
 SECURE_HSTS_SECONDS = 86400 if PRODUCTION else 0
+SECURE_HSTS_INCLUDE_SUBDOMAINS = PRODUCTION and os.getenv("DJANGO_HSTS_SUBDOMAINS") == "1"
+SECURE_HSTS_PRELOAD = PRODUCTION and os.getenv("DJANGO_HSTS_PRELOAD") == "1"
+SECURE_CROSS_ORIGIN_OPENER_POLICY = "same-origin"
 SESSION_COOKIE_SECURE = PRODUCTION
 CSRF_COOKIE_SECURE = PRODUCTION
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 7
@@ -58,6 +63,7 @@ if os.getenv("POSTGRES_HOST"):
         "PASSWORD": os.getenv("POSTGRES_PASSWORD", ""),
         "CONN_MAX_AGE": 60,
         "CONN_HEALTH_CHECKS": True,
+        "TEST": {"CHARSET": "UTF8", "TEMPLATE": "template0"},
     }
 elif PRODUCTION:
     raise ImproperlyConfigured("Set POSTGRES_HOST in production.")
@@ -95,10 +101,15 @@ EBAY_ENABLE_BROWSE = os.getenv("EBAY_ENABLE_BROWSE") == "1"
 ETSY_CLIENT_ID = os.getenv("ETSY_CLIENT_ID", "")
 ETSY_CLIENT_SECRET = os.getenv("ETSY_CLIENT_SECRET", "")
 REVERB_ENV = os.getenv("REVERB_ENV", "production")
+if {EBAY_ENV, REVERB_ENV} - {"sandbox", "production"}:
+    raise ImproperlyConfigured("EBAY_ENV and REVERB_ENV must be sandbox or production.")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 AI_DAILY_ANALYSES = int(os.getenv("AI_DAILY_ANALYSES", "10"))
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
+CELERY_BROKER_CONNECTION_TIMEOUT = 3
+CELERY_TASK_PUBLISH_RETRY = False
+CELERY_BROKER_TRANSPORT_OPTIONS = {"socket_connect_timeout": 3, "socket_timeout": 3}
 CELERY_TASK_ALWAYS_EAGER = os.getenv("CELERY_TASK_ALWAYS_EAGER") == "1"
 CELERY_TASK_EAGER_PROPAGATES = True
 CELERY_TASK_IGNORE_RESULT = True

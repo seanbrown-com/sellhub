@@ -329,3 +329,21 @@ class Message(models.Model):
     class Meta:
         ordering = ["sent_at"]
         constraints = [models.UniqueConstraint(fields=["thread", "remote_id"], name="unique_inbox_message")]
+
+
+class LoginWindow(models.Model):
+    key = models.CharField(max_length=64, primary_key=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    expires_at = models.DateTimeField()
+
+
+class ItemRevision(models.Model):
+    item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="approved_revisions")
+    revision = models.PositiveIntegerField()
+    analysis = models.ForeignKey(Analysis, on_delete=models.SET_NULL, null=True)
+    owner_facts = models.JSONField()
+    confirmed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision"]
+        constraints = [models.UniqueConstraint(fields=["item", "revision"], name="unique_owner_fact_revision")]

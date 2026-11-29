@@ -1,0 +1,39 @@
+<section class="panel" id="previews">
+  <h2>Listing previews</h2>
+  {% if master %}<details><summary>Master description</summary><p class="preserve">{{ master }}</p><a href="#facts">Edit approved details</a></details>{% endif %}
+  {% if not item.frozen and item.ask %}
+  <form method="post" action="{% url 'generate' item.pk %}">{% csrf_token %}<button>Prepare marketplace previews</button></form>
+  {% endif %}
+  {% if not item.frozen %}<form id="publish-form" action="{% url 'publish' item.pk %}" method="post">{% csrf_token %}</form>{% endif %}
+  <div class="market-grid">
+    {% for card in cards %}
+      <article class="market">
+        <div class="section-head"><h3>{{ card.label }}</h3><span class="pill">{{ card.status }}</span></div>
+        {% if card.env %}<small class="muted">{{ card.env.environment|capfirst }} · {{ card.env.account }}</small>{% endif %}
+        {% if card.approved %}
+          <p><strong>{{ card.approved.title }}</strong> · USD {{ card.approved.price }}</p>
+          <p class="preserve" id="copy-{{ card.key }}">{{ card.approved.body }}</p>
+          {% if card.open_url and not item.frozen %}
+          <div class="inline"><button type="button" data-copy="copy-{{ card.key }}">Copy description</button><a class="button" href="{{ card.open_url }}" target="_blank" rel="noreferrer">Open {{ card.label }}</a><a class="button" href="{% url 'assets' item.pk card.draft.id %}">Download copy and photos</a></div>
+          {% endif %}
+        {% elif card.form and not item.frozen %}
+          <details>
+            <summary>{% if card.can_select %}Review saved preview{% else %}Edit preview{% endif %}</summary>
+            <form method="post" action="{% url 'edit_draft' item.pk card.draft.id %}" class="flow">{% csrf_token %}{{ card.form.as_p }}
+              <p class="muted">Fees are not estimated. Verify the amount with the marketplace.</p>
+              <div><button>Save reviewed preview</button></div>
+            </form>
+          </details>
+          {% if card.can_select %}<label class="check"><input form="publish-form" type="checkbox" name="draft" value="{{ card.draft.id }}"> Select {{ card.label }}</label>{% endif %}
+        {% endif %}
+      </article>
+    {% endfor %}
+  </div>
+  {% if not item.frozen and item.ask %}
+  <p><button class="primary" type="submit" form="publish-form">Publish selected</button></p>
+  <details><summary>Register an assisted listing</summary>
+    <p class="muted">After posting on the marketplace, enter the exact item link and its asking price.</p>
+    <form method="post" action="{% url 'assisted' item.pk %}" class="fields">{% csrf_token %}{{ assisted_form.as_p }}<div><button>Register listing</button></div></form>
+  </details>
+  {% endif %}
+</section>

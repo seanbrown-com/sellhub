@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% block title %}Inventory · Sell Hub{% endblock %}
+{% block content %}
+<div class="page-title">
+  <div><h1>Inventory</h1><p class="muted">Track what you have, where it’s listed, and what sold.</p></div>
+  <a class="button primary" href="{% url 'new_item' %}"><span aria-hidden="true">+</span> Add item</a>
+</div>
+<div class="metrics" aria-label="Inventory totals">
+  <div><span>Total items</span><strong>{{ stats.total }}</strong></div>
+  <div><span>Active</span><strong>{{ stats.active }}</strong></div>
+  <div><span>Sold</span><strong>{{ stats.sold }}</strong></div>
+  <div><span>Inventory cost</span><strong>${{ stats.cost|default_if_none:"0"|floatformat:2 }}</strong></div>
+  <div><span>Active asking total</span><strong>${{ stats.revenue|default_if_none:"0"|floatformat:2 }}</strong></div>
+</div>
+<section class="panel">
+  <div class="section-head"><h2>All items</h2><a href="{% url 'export_inventory' %}">Export CSV</a></div>
+  <form class="filter" method="get" action="{% url 'dashboard' %}" hx-get="{% url 'dashboard' %}" hx-target="#item-results" hx-push-url="true">
+    <label>Search <input type="search" name="q" value="{{ q }}" placeholder="Title, SKU or tag"></label>
+    <label>Status <select name="status"><option value="">All statuses</option>{% for value, label in statuses %}<option value="{{ value }}" {% if status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <label>Category <select name="category"><option value="">All categories</option>{% for value, label in categories %}<option value="{{ value }}" {% if category == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <button>Filter</button>
+  </form>
+  <div id="item-results" aria-live="polite">{% include 'resale/item_rows.html' %}</div>
+</section>
+{% endblock %}

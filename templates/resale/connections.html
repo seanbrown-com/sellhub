@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block title %}Settings · Sell Hub{% endblock %}
+{% block content %}
+<div class="page-title"><div><h1>Settings</h1><p class="muted">Manage US seller accounts and defaults for new previews.</p></div></div>
+<div class="settings-grid">
+  <section class="panel"><h2>eBay US</h2><p class="muted">{{ ebay_env|capfirst }} · Seller OAuth</p>
+    {% if ebay_ready %}<form method="post" action="{% url 'oauth_start' 'ebay' %}">{% csrf_token %}<button>Connect eBay</button></form>{% else %}<p>Configure the eBay app, application secret and RuName on the server to connect.</p>{% endif %}
+  </section>
+  <section class="panel"><h2>Etsy</h2><p class="muted">Production · Shop OAuth</p>
+    {% if etsy_ready %}<form method="post" action="{% url 'oauth_start' 'etsy' %}">{% csrf_token %}<button>Connect Etsy</button></form>{% else %}<p>Configure the Etsy app and public site URL on the server to connect.</p>{% endif %}
+  </section>
+  <section class="panel"><h2>Reverb</h2><p class="muted">{{ reverb_env|capfirst }} · Personal access token</p>
+    <form method="post" action="{% url 'reverb_connect' %}" class="flow">{% csrf_token %}{{ reverb_form.as_p }}<div><button>Verify and connect shop</button></div></form>
+  </section>
+  <section class="panel"><h2>Photo recognition</h2>
+    {% if ai_enabled %}<p>OpenAI · {{ ai_model }} · Up to {{ ai_limit }} analyses per account per 24 hours</p>{% else %}<p>Unavailable. Configure the OpenAI API key, model and analysis limit on the server.</p>{% endif %}
+  </section>
+</div>
+{% if connections %}<section class="panel"><h2>Seller accounts</h2>
+  {% for row, form in connections %}
+  <details class="listing"><summary>{{ row.get_channel_display }} · {{ row.account }} · {{ row.environment }} · {% if row.enabled %}Connected{% else %}Disconnected{% endif %}</summary>
+    {% if row.enabled %}
+    <form method="post" action="{% url 'connection_action' row.pk %}" class="fields">{% csrf_token %}{{ form.as_p }}<div><button name="action" value="defaults">Save defaults</button></div></form>
+    <form method="post" action="{% url 'connection_action' row.pk %}">{% csrf_token %}<button name="action" value="disconnect">Disconnect</button></form>
+    {% endif %}
+  </details>
+  {% endfor %}
+</section>{% endif %}
+{% endblock %}

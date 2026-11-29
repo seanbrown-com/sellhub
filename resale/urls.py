@@ -1,1 +1,56 @@
-urlpatterns = []
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import LogoutView
+from django.urls import path
+from django.views.decorators.http import require_http_methods, require_safe
+
+from . import views
+
+
+def read(view):
+    return login_required(require_safe(view))
+
+
+def mutate(view):
+    return login_required(view)
+
+
+urlpatterns = [
+    path("", read(views.dashboard), name="dashboard"),
+    path("login/", views.OwnerLogin.as_view(), name="login"),
+    path("logout/", LogoutView.as_view(), name="logout"),
+    path("items/drafts/", mutate(require_http_methods(["GET", "POST"])(views.new_item)), name="new_item"),
+    path("items/<uuid:item_id>/", read(views.detail), name="detail"),
+    path("items/<uuid:item_id>/photos/", mutate(views.photos), name="photos"),
+    path("items/<uuid:item_id>/photos/<int:photo_id>/", mutate(views.photo_action), name="photo_action"),
+    path("photos/<int:photo_id>/", read(views.photo), name="photo"),
+    path("delivery/photo/<int:photo_id>/<str:token>/", require_safe(views.shared_photo), name="shared_photo"),
+    path("items/<uuid:item_id>/analyze/", mutate(views.analyze), name="analyze"),
+    path("items/<uuid:item_id>/confirm-details/", mutate(views.confirm_details), name="confirm_details"),
+    path("items/<uuid:item_id>/comparables/research/", mutate(views.research), name="research"),
+    path("items/<uuid:item_id>/comparables/add/", mutate(views.add_comparable), name="add_comparable"),
+    path("items/<uuid:item_id>/comparables/<int:comp_id>/review/", mutate(views.review_comparable), name="review_comparable"),
+    path("items/<uuid:item_id>/price/", mutate(views.price), name="price"),
+    path("items/<uuid:item_id>/draft-listings/", mutate(views.generate), name="generate"),
+    path("items/<uuid:item_id>/previews/<int:draft_id>/", mutate(views.edit_draft), name="edit_draft"),
+    path("items/<uuid:item_id>/publish/", mutate(views.publish_selected), name="publish"),
+    path("items/<uuid:item_id>/assisted/", mutate(views.assisted), name="assisted"),
+    path("items/<uuid:item_id>/mark-sold/", mutate(views.sold), name="mark_sold"),
+    path("items/<uuid:item_id>/relist/", mutate(views.relist), name="relist"),
+    path("items/<uuid:item_id>/archive/", mutate(views.archive), name="archive"),
+    path("items/<uuid:item_id>/delete/", mutate(views.delete_draft), name="delete_draft"),
+    path("items/<uuid:item_id>/listings/<int:listing_id>/", mutate(views.listing_action), name="listing_action"),
+    path("items/<uuid:item_id>/progress/", read(views.progress), name="progress"),
+    path("items/<uuid:item_id>/activity/", read(views.activity), name="activity"),
+    path("items/<uuid:item_id>/assets/<int:draft_id>/", read(views.assets), name="assets"),
+    path("sales/<uuid:sale_id>/", read(views.sale_progress), name="sale_progress"),
+    path("jobs/<uuid:operation_id>/", read(views.job), name="job"),
+    path("connections/", read(views.connections), name="connections"),
+    path("connections/<int:connection_id>/", mutate(views.connection_action), name="connection_action"),
+    path("connections/reverb/", mutate(views.reverb_connect), name="reverb_connect"),
+    path("oauth/<str:channel>/start/", mutate(views.oauth_start), name="oauth_start"),
+    path("oauth/<str:channel>/callback/", read(views.oauth_callback), name="oauth_callback"),
+    path("inbox/", read(views.inbox), name="inbox"),
+    path("inbox/<int:thread_id>/", read(views.inbox), name="thread"),
+    path("inbox/refresh/", mutate(views.refresh_inbox), name="refresh_inbox"),
+    path("inventory.csv", read(views.export_inventory), name="export_inventory"),
+]

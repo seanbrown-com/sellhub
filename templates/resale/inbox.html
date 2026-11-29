@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Inbox · Sell Hub{% endblock %}
+{% block content %}
+<div class="page-title">
+  <div><h1>Buyer inbox</h1><p class="muted">Read-only eBay messages. Facebook Marketplace messages are available on Facebook.</p></div>
+  <form method="post" action="{% url 'refresh_inbox' %}">{% csrf_token %}<button>Refresh eBay inbox</button></form>
+</div>
+{% if last %}<p>Last refresh · <a href="{% url 'job' last.pk %}">{{ last.get_state_display }}</a></p>{% endif %}
+<div class="detail-layout">
+  <section class="panel">
+    <h2>Conversations</h2>
+    {% for row in threads %}<article class="listing"><a href="{% url 'thread' row.pk %}">{{ row.subject }}</a><small>{{ row.updated_at|date:"M j, Y H:i T" }} · eBay{% if row.unread %} · Unread{% endif %}</small></article>
+    {% empty %}<p class="muted">No messages saved.</p>{% endfor %}
+  </section>
+  {% if thread %}<section class="panel"><h2>{{ thread.subject }}</h2>{% for row in thread.messages.all %}<article class="listing"><small>{{ row.sent_at|date:"M j, Y H:i T" }}</small><p class="preserve">{{ row.body }}</p></article>{% endfor %}</section>{% endif %}
+</div>
+{% endblock %}

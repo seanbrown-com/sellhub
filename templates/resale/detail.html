@@ -1,0 +1,114 @@
+{% extends 'base.html' %}
+{% block title %}{{ item }} · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'dashboard' %}">← Inventory</a>
+<div class="page-title">
+  <div><div class="inline"><span class="pill {{ item.status }}">{{ item.get_status_display }}</span><span class="muted">{{ item.sku }}</span></div>
+  <h1>{{ item }}</h1>
+  {% if item.approved_at %}<p class="muted">{{ item.get_category_display }} · {{ item.condition }}{% if item.ask %} · ${{ item.ask }} ask · ${{ item.floor }} minimum{% endif %}</p>{% endif %}</div>
+  <a class="button" href="{% url 'activity' item.pk %}">Activity</a>
+</div>
+<nav class="section-nav" aria-label="Item sections">
+  <a href="#photos">Photos</a><a href="#facts">Details</a>
+  {% if item.approved_at %}<a href="#pricing">Pricing</a><a href="#previews">Previews</a>{% endif %}
+  <a href="#channels">Listings</a>
+</nav>
+<div class="detail-layout">
+<div class="flow">
+<section class="panel" id="photos">
+  <h2>Item photos</h2>
+  <div class="photo-grid">
+    {% for photo in item.photos.all %}
+    <figure>
+      <a href="{% url 'photo' photo.id %}"><img src="{% url 'photo' photo.id %}" alt="Item photo {{ forloop.counter }} · {{ photo.get_purpose_display }}"></a>
+      <figcaption>{{ photo.get_purpose_display }} <a href="{% url 'photo' photo.id %}?download=1">Download</a></figcaption>
+      {% if not item.frozen %}
+      <form method="post" action="{% url 'photo_action' item.pk photo.id %}" class="photo-controls">
+        {% csrf_token %}
+        <button name="action" value="up" aria-label="Move photo {{ forloop.counter }} earlier" {% if forloop.first %}disabled{% endif %}>↑</button>
+        <button name="action" value="down" aria-label="Move photo {{ forloop.counter }} later" {% if forloop.last %}disabled{% endif %}>↓</button>
+        <button name="action" value="remove" class="text-button">Remove</button>
+      </form>
+      {% endif %}
+    </figure>
+    {% empty %}<p class="muted">No photos yet.</p>{% endfor %}
+  </div>
+  {% if not item.frozen %}
+  <form method="post" action="{% url 'photos' item.pk %}" enctype="multipart/form-data" class="flow" x-data="upload">
+    {% csrf_token %}
+    <label>Choose photos <input type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple required x-on:change="countPhotos"></label>
+    <small x-text="fileCount" aria-live="polite"></small>{{ photo_form.as_p }}
+    <div><button>Add photos</button></div>
+  </form>
+  {% if item.photos.count %}
+    {% if ai_enabled %}<form method="post" action="{% url 'analyze' item.pk %}">{% csrf_token %}<button>Analyze photos</button></form>
+    {% else %}<p class="muted">Photo recognition is available after configuring OpenAI in Settings.</p>{% endif %}
+  {% endif %}
+  {% endif %}
+</section>
+<section class="panel" id="facts">
+  <h2>Review &amp; confirm</h2>
+  {% if analysis %}
+  <div class="notice">
+    <strong>Photo observations · needs verification</strong>
+    <p>Unknown fields: {{ analysis.proposal.unknown_fields|join:", " }}.</p>
+    {% if analysis.proposal.visible_flaws %}<p>Possible visible flaws: {{ analysis.proposal.visible_flaws|join:", " }}.</p>{% endif %}
+    {% if analysis.proposal.included_accessories %}<p>Possible accessories: {{ analysis.proposal.included_accessories|join:", " }}.</p>{% endif %}
+    <ul>{% for question in analysis.proposal.followup_questions %}<li>{{ question }}</li>{% endfor %}</ul>
+    <details><summary>Photo evidence</summary><ul>{% for row in analysis.proposal.evidence %}<li>{{ row.field }} · <a href="{% url 'photo' row.photo_id %}">Photo {{ row.photo_id }}</a> · {{ row.observation }} ({{ row.confidence|floatformat:2 }})</li>{% endfor %}</ul></details>
+  </div>
+  {% endif %}
+  {% if not item.frozen %}
+  <p class="muted">Verify the model, condition, and any details a photo cannot establish.</p>
+  <form method="post" action="{% url 'confirm_details' item.pk %}" class="fields">{% csrf_token %}
+    {{ facts_form.as_p }}
+    <div><button class="primary">Confirm details</button></div>
+  </form>
+  {% elif item.approved_at %}<p class="preserve">{{ master }}</p>{% endif %}
+</section>
+{% if item.approved_at %}
+  {% include 'resale/pricing.html' %}
+  {% include 'resale/previews.html' %}
+{% endif %}
+</div>
+<aside class="flow rail">
+<section class="panel" id="channels">
+  <h2>Marketplace listings</h2>
+  {% include 'resale/progress.html' %}
+</section>
+{% if item.status != 'archived' %}
+<section class="panel">
+  <h2>Sale</h2>
+  {% if item.status == 'sold_closed' %}
+  <p>Every tracked listing is closed or confirmed unavailable.</p>
+  <details><summary>Cancel sale and start a new listing cycle</summary>
+    <form method="post" action="{% url 'relist' item.pk %}">{% csrf_token %}
+      <label class="check"><input name="approve" value="yes" type="checkbox" required> I approve a new listing cycle for this item.</label>
+      <button>Cancel sale and reopen item</button>
+    </form>
+  </details>
+  {% elif not item.frozen %}
+  <p class="muted">Freeze publishing and begin ending tracked listings.</p>
+  <form method="post" action="{% url 'mark_sold' item.pk %}" class="flow">{% csrf_token %}
+    {{ sale_form.as_p }}<button class="danger">Mark sold &amp; end listings</button>
+  </form>
+  {% else %}<p>Sale recorded. Review the remaining actions above.</p>{% endif %}
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Manage item</h2>
+  {% if not item.frozen or item.status == 'archived' %}
+  <form method="post" action="{% url 'archive' item.pk %}">{% csrf_token %}<button>{% if item.status == 'archived' %}Restore from archive{% else %}Archive item{% endif %}</button></form>
+  {% endif %}
+  {% if not item.approved_at and not listings and not item.frozen %}
+  <details><summary>Delete draft</summary>
+    <form method="post" action="{% url 'delete_draft' item.pk %}">{% csrf_token %}
+      <label class="check"><input name="confirm" value="yes" type="checkbox" required> Delete this draft and its photos.</label>
+      <button class="danger">Delete draft</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+</aside>
+</div>
+{% endblock %}

@@ -1,0 +1,198 @@
+import logging
+from functools import partial
+
+from celery import shared_task
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from .credentials import access_token
+from .inbox import retrieve, save_inbox
+from .media import marketplace_photos
+from .models import Analysis, Channel, Comparable, Connection, Operation, OperationKind, OperationState, PriceSnapshot
+from .operations import Freeze, MAX_ATTEMPTS, Superseded, assert_lease, claim, due, finish, guard, locked, remember_id
+from .pricing import collect, update_evidence
+from .providers.base import Observation, ProviderError
+from .providers.ebay import Ebay
+from .providers.etsy import Etsy
+from .providers.reverb import Reverb
+from .recognition import identify
+from .models import ListingState as LS
+
+logger = logging.getLogger(__name__)
+ADAPTERS = {Channel.EBAY: Ebay, Channel.REVERB: Reverb, Channel.ETSY: Etsy}
+
+
+def pending(op, message, observation=None):
+    if op.attempts < MAX_ATTEMPTS:
+        return finish(op, OperationState.PENDING, message, observation, LS.PENDING if op.listing_id else None)
+    return finish(op, OperationState.MANUAL if op.listing_id else OperationState.FAILED,
+                  message + " Check the marketplace before trying again.", observation,
+                  LS.MANUAL if op.listing_id else None)
+
+
+def observe(op, provider, data):
+    listing = op.listing
+    remote_id = listing.remote_id or provider.find(data["remote_sku"])
+    return provider.read(remote_id, data) if remote_id else Observation()
+
+
+def publish(op, provider, data):
+    if op.write_checkpoint:
+        observation = observe(op, provider, data)
+        if observation.state in {LS.ACTIVE, LS.ENDED, LS.SOLD}:
+            return finish(op, OperationState.VERIFIED, observation=observation, listing_state=observation.state)
+        return pending(op, "Previous publication could not be verified.", observation)
+    if op.item.frozen:
+        raise Freeze
+    write = partial(guard, op)
+    photos = partial(marketplace_photos, op.listing.draft)
+    remote_id = provider.create(data, write, photos)
+    remember_id(op, remote_id)
+    observation = provider.read(remote_id, data)
+    if observation.state != LS.DRAFT:
+        return pending(op, "Provider did not confirm the expected remote draft.", observation)
+    provider.prepare(remote_id, data, write, photos)
+    provider.activate(remote_id, data, write)
+    observation = provider.read(remote_id, data)
+    if observation.state not in {LS.ACTIVE, LS.SOLD}:
+        return pending(op, "Publication was requested. Waiting for remote readback.", observation)
+    finish(op, OperationState.VERIFIED, observation=observation, listing_state=observation.state)
+
+
+def end(op, provider, data):
+    observation = observe(op, provider, data)
+    if observation.state in {LS.ENDED, LS.SOLD} or (observation.state == LS.DRAFT and observation.remote_id):
+        # A read-back draft is unavailable to buyers. A completed withdrawal can leave a reusable draft.
+        state = LS.ENDED if observation.state == LS.DRAFT else observation.state
+        return finish(op, OperationState.VERIFIED, observation=observation, listing_state=state)
+    if observation.state != LS.ACTIVE:
+        return pending(op, "Marketplace listing state is unknown.", observation)
+    if op.write_checkpoint:
+        return pending(op, "Marketplace still reports this listing active after the end request.", observation)
+    if not op.listing.remote_id:
+        remember_id(op, observation.remote_id)
+    provider.end(observation.remote_id, data, partial(guard, op))
+    result = provider.read(observation.remote_id, data)
+    if result.state in {LS.ENDED, LS.DRAFT, LS.SOLD}:
+        return finish(op, OperationState.VERIFIED, observation=result,
+                      listing_state=LS.ENDED if result.state == LS.DRAFT else result.state)
+    pending(op, "End was requested. Marketplace removal is still unverified.", result)
+
+
+def sync(op, provider, data):
+    result = observe(op, provider, data)
+    if result.state == LS.UNKNOWN:
+        return pending(op, "Marketplace listing state is unknown.", result)
+    state = result.state
+    if state == LS.DRAFT and (op.item.frozen or op.listing.operations.filter(kind=OperationKind.END).exists()):
+        state = LS.ENDED
+    finish(op, OperationState.VERIFIED, observation=result, listing_state=state)
+    if state in {LS.ENDED, LS.SOLD}:
+        op.listing.operations.filter(kind=OperationKind.END, state__in=[OperationState.MANUAL, OperationState.FAILED]).update(
+            state=OperationState.VERIFIED, message="Marketplace confirmed this listing is unavailable.")
+
+
+def listing_task(op):
+    listing = op.listing
+    provider = ADAPTERS[listing.channel](listing.connection, access_token(listing.connection))
+    data = listing.draft.snapshot
+    {OperationKind.PUBLISH: publish, OperationKind.END: end, OperationKind.SYNC: sync}[op.kind](op, provider, data)
+
+
+def item_task(op):
+    if op.item is None or op.item.revision != op.revision or op.item.frozen:
+        return finish(op, OperationState.CANCELED, "Item changed before this job started.")
+    if op.kind == OperationKind.ANALYZE:
+        result = identify(list(op.item.photos.all()))
+    else:
+        result = collect(op.item)
+    with transaction.atomic():
+        item, current = locked(op.pk)
+        assert_lease(current, op)
+        if item is None or item.revision != op.revision or item.frozen:
+            return finish(op, OperationState.CANCELED, "Item changed while this job was running.")
+        if op.kind == OperationKind.ANALYZE:
+            proposal, hashes = result
+            Analysis.objects.create(item=item, revision=op.revision, model=settings.OPENAI_MODEL,
+                                    photo_hashes=hashes, proposal=proposal)
+            return finish(op, OperationState.VERIFIED, "Photo observations ready for owner review.")
+        records, notes = result
+        snapshot, _ = PriceSnapshot.objects.get_or_create(item=item, revision=op.revision)
+        for data in records:
+            key = {field: data.pop(field) for field in ("provider", "source_id")}
+            comparable, created = Comparable.objects.get_or_create(snapshot=snapshot, **key, defaults=data)
+            if not created and any(getattr(comparable, field) != value for field, value in data.items()):
+                for field, value in data.items():
+                    setattr(comparable, field, value)
+                comparable.included = comparable.reviewed = False
+                comparable.retrieved_at = timezone.now()
+                comparable.save()
+        update_evidence(snapshot)
+        snapshot.research_notes = notes
+        snapshot.save(update_fields=["research_notes", "updated_at"])
+        finish(op, OperationState.VERIFIED, "Research complete. Review each source before including it.")
+
+
+def handle_error(op, error):
+    if op.listing_id:
+        if op.kind == OperationKind.PUBLISH and not op.write_checkpoint and not error.retryable:
+            if "already exists" not in str(error):
+                return finish(op, OperationState.FAILED, str(error), listing_state=LS.CANCELED)
+        if error.retryable or error.status in {401, 404} or op.write_checkpoint:
+            return pending(op, str(error))
+        return finish(op, OperationState.MANUAL, str(error), listing_state=LS.MANUAL)
+    if error.retryable and op.kind != OperationKind.ANALYZE:
+        return pending(op, str(error))
+    return finish(op, OperationState.FAILED, str(error))
+
+
+@shared_task
+def run_operation(op_id):
+    op = claim(op_id)
+    if not op:
+        return
+    try:
+        try:
+            if op.listing_id:
+                listing_task(op)
+            elif op.kind == OperationKind.INBOX:
+                connection = Connection.objects.get(pk=op.payload["connection"], owner=op.owner,
+                                                    channel=Channel.EBAY)
+                save_inbox(connection, retrieve(connection, access_token(connection)))
+                finish(op, OperationState.VERIFIED, "eBay inbox refreshed.")
+            else:
+                item_task(op)
+        except Freeze:
+            if op.write_checkpoint:
+                finish(op, OperationState.CANCELED, "Sale blocked further publication writes.",
+                       listing_state=LS.UNKNOWN)
+            else:
+                finish(op, OperationState.CANCELED, "Sale blocked publication before any remote write.",
+                       listing_state=LS.CANCELED)
+        except ProviderError as error:
+            handle_error(op, error)
+        except Exception as error:
+            logger.error("Operation %s failed with %s", op.pk, type(error).__name__)
+            handle_error(op, ProviderError("Job could not finish. Review the saved status.",
+                                           retryable=bool(op.write_checkpoint)))
+    except Superseded:
+        return
+
+
+@shared_task
+def dispatch_due():
+    for op_id in Operation.objects.filter(due(timezone.now())).order_by("created_at").values_list("pk", flat=True)[:100]:
+        run_operation.delay(str(op_id))
+
+
+def notify_worker():
+    def dispatch():
+        try:
+            dispatch_due.delay()
+        except Exception as error:
+            logger.warning("Queue unavailable (%s). Scheduled dispatch will recover persisted jobs.",
+                           type(error).__name__)
+
+    if settings.CELERY_TASK_ALWAYS_EAGER or not settings.DEBUG:
+        transaction.on_commit(dispatch)

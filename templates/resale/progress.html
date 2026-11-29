@@ -1,0 +1,35 @@
+<div id="listing-progress" {% if working %}hx-get="{% url 'progress' item.pk %}" hx-trigger="every 4s" hx-swap="outerHTML"{% endif %} aria-live="polite">
+  {% if item.status == 'sold_closed' %}<p class="notice success">All tracked listings are closed.</p>{% endif %}
+  {% if item.status == 'sold_pending_delist' %}<p class="notice">Sale recorded. Endings remain open until verified or confirmed here.</p>{% endif %}
+  {% for listing in listings %}
+  <article class="listing">
+    <div class="section-head">
+      <strong>{{ listing.get_channel_display }}</strong><span class="pill {{ listing.state }}">{{ listing.get_state_display }}</span>
+    </div>
+    {% if listing.url %}<a href="{{ listing.url }}" target="_blank" rel="noreferrer">Open marketplace listing ↗</a>{% elif listing.manage_url and listing.state != "canceled" %}<a href="{{ listing.manage_url }}" target="_blank" rel="noreferrer">Open marketplace dashboard ↗</a>{% endif %}
+    {% if listing.connection %}<small>{{ listing.connection.environment|capfirst }} · {{ listing.connection.account }}</small>{% endif %}
+    {% if listing.last_verified_at %}<small>{{ listing.last_verified_at|date:"M j, H:i T" }} · {% if listing.verification_source == 'owner' %}Owner reported{% else %}Marketplace read-back{% endif %} · {{ listing.get_observed_state_display }}</small>{% endif %}
+    {% if listing.last_error %}<p class="muted">{{ listing.last_error }}</p>{% endif %}
+    {% if listing.state == 'active' or listing.state == 'draft' or listing.state == 'requires_manual_action' or listing.state == 'unknown' or listing.state == 'failed' %}
+    <form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="inline">{% csrf_token %}
+      {% if listing.connection_id %}<button name="action" value="sync">Check status</button>{% endif %}
+      {% if listing.state == 'active' or listing.state == 'draft' %}<button name="action" value="end">End listing</button>{% endif %}
+    </form>
+    {% endif %}
+    {% if listing.state == 'requires_manual_action' or listing.state == 'unknown' or listing.state == 'failed' %}
+    <form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="flow">{% csrf_token %}
+      <label class="check"><input type="checkbox" name="confirm" value="yes" required> I checked the marketplace and it’s unavailable to buyers.</label>
+      <div><button name="action" value="confirm">Confirm ended</button></div>
+    </form>
+    {% endif %}
+  </article>
+  {% empty %}
+  <p class="muted">No tracked listings.</p>
+  {% endfor %}
+  {% if recent_jobs %}
+    <details {% if working %}open{% endif %}>
+      <summary>Recent jobs</summary>
+      <ul>{% for op in recent_jobs %}<li><a href="{% url 'job' op.pk %}">{{ op.get_kind_display }}</a> · {{ op.get_state_display }}</li>{% endfor %}</ul>
+    </details>
+  {% endif %}
+</div>

@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Add item · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'dashboard' %}">← Inventory</a>
+<div class="page-title"><div><h1>Add item</h1><p class="muted">Start with photos, then confirm the details before setting a price.</p></div></div>
+<section class="panel narrow" x-data="upload">
+  <h2>Item photos</h2>
+  <p class="muted">Choose up to eight photos. Include the label and any visible flaws.</p>
+  <form method="post" enctype="multipart/form-data" class="flow">{% csrf_token %}
+    <label class="upload">Choose photos
+      <input type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple x-on:change="countPhotos">
+      <small x-text="fileCount" aria-live="polite"></small>
+    </label>
+    <div class="inline"><button class="primary">Create draft</button></div>
+  </form>
+</section>
+{% endblock %}

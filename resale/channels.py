@@ -1,0 +1,49 @@
+import re
+from urllib.parse import urlsplit, urlunsplit
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+
+from .models import Channel
+
+DIRECT = {Channel.EBAY, Channel.REVERB, Channel.ETSY}
+ASSISTED = {
+    Channel.FACEBOOK: ("https://www.facebook.com/marketplace/create/item", {"facebook.com", "www.facebook.com", "m.facebook.com"}, r"/marketplace/item/(\d+)/?"),
+    Channel.MERCARI: ("https://www.mercari.com/sell/", {"mercari.com", "www.mercari.com"}, r"/us/item/(m\d+)/?"),
+    Channel.OFFERUP: ("https://offerup.com/", {"offerup.com", "www.offerup.com"}, r"/item/detail/([a-fA-F0-9-]{36})/?"),
+    Channel.VINTED: ("https://www.vinted.com/items/new", {"vinted.com", "www.vinted.com"}, r"/items/(\d+)(?:-[^/]+)?/?"),
+    Channel.DEPOP: ("https://www.depop.com/products/create/", {"depop.com", "www.depop.com"}, r"/products/([a-zA-Z0-9-]+)/?"),
+    Channel.POSHMARK: ("https://poshmark.com/create-listing", {"poshmark.com", "www.poshmark.com"}, r"/listing/(?:[^/]+-)?([a-fA-F0-9]{24})/?"),
+}
+
+
+def assisted_listing(channel, url):
+    if channel not in ASSISTED:
+        raise ValidationError("Select an assisted marketplace.")
+    _, hosts, pattern = ASSISTED[channel]
+    try:
+        parsed = urlsplit(url)
+        match = re.fullmatch(pattern, parsed.path) if parsed.scheme == "https" and parsed.netloc.lower() in hosts else None
+    except ValueError:
+        match = None
+    if not match:
+        raise ValidationError("Enter the full HTTPS link to the published marketplace item.")
+    cleaned = urlunsplit(("https", parsed.netloc.lower(), parsed.path, "", ""))
+    return match.group(1), cleaned
+
+
+def publish_environment(channel):
+    return {Channel.EBAY: settings.EBAY_ENV, Channel.REVERB: settings.REVERB_ENV}.get(channel, "production")
+
+
+def seller_dashboard(listing):
+    environment = listing.connection.environment if listing.connection_id else ""
+    if listing.channel == Channel.EBAY:
+        return ("https://www.sandbox.ebay.com/mys/home" if environment == "sandbox"
+                else "https://www.ebay.com/sh/lst/active")
+    if listing.channel == Channel.REVERB:
+        return ("https://sandbox.reverb.com/my/listings" if environment == "sandbox"
+                else "https://reverb.com/my/listings")
+    if listing.channel == Channel.ETSY:
+        return "https://www.etsy.com/your/shops/me/tools/listings"
+    return ASSISTED.get(listing.channel, ("",))[0]

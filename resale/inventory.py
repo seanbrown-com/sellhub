@@ -1,0 +1,102 @@
+import hashlib
+import io
+import uuid
+from contextlib import suppress
+
+from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
+from django.db import transaction
+from PIL import Image, ImageOps, UnidentifiedImageError
+from pillow_heif import register_heif_opener
+
+from .models import AuditEvent, ItemStatus, Listing, OperationKind, OperationState, Photo
+
+register_heif_opener()
+MAX_FILES = 8
+MAX_UPLOAD = 16 * 1024 * 1024
+MAX_PIXELS = 30_000_000
+
+
+def audit(item, action, *, actor=None, source="owner", **details):
+    AuditEvent.objects.create(item=item, actor=actor, source=source, action=action, details=details)
+
+
+def check_edit(item, version=None):
+    if item.frozen:
+        raise ValidationError("This item is frozen.")
+    if version is not None and item.version != version:
+        raise ValidationError("This item changed. Reload before saving.")
+    if item.operations.filter(kind=OperationKind.PUBLISH, state__in=[
+        OperationState.QUEUED, OperationState.RUNNING, OperationState.PENDING,
+    ]).exists():
+        raise ValidationError("Wait for publication to finish before editing this item.")
+
+
+def invalidate(item, *, review=False):
+    item.revision += 1
+    item.version += 1
+    item.ask = None
+    item.floor = None
+    if review:
+        item.approved_at = None
+    if not item.listings.exclude(state__in=Listing.CLOSED).exists():
+        item.status = ItemStatus.REVIEW if item.approved_at else ItemStatus.DRAFT
+
+
+def normalize_photo(upload):
+    if not 0 < upload.size <= MAX_UPLOAD:
+        raise ValidationError("Each photo must be 16 MB or smaller.")
+    try:
+        with Image.open(upload, formats=["JPEG", "PNG", "WEBP", "HEIF"]) as image:
+            if image.width * image.height > MAX_PIXELS or getattr(image, "n_frames", 1) != 1:
+                raise ValidationError("Choose a single-frame photo with at most 30 megapixels.")
+            corrected = ImageOps.exif_transpose(image).convert("RGB")
+            corrected.thumbnail((2200, 2200))
+            clean = Image.new("RGB", corrected.size)
+            clean.paste(corrected)
+            output = io.BytesIO()
+            clean.save(output, format="JPEG", quality=88, optimize=True)
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, RuntimeError, Image.DecompressionBombError):
+        raise ValidationError("Upload a readable JPEG, PNG, WebP or HEIC photo.") from None
+    return output.getvalue()
+
+
+def store_photos(item, files, purpose):
+    if not files:
+        raise ValidationError("Select at least one photo.")
+    if item.photos.count() + len(files) > MAX_FILES:
+        raise ValidationError("An item can have up to eight photos.")
+    prepared = {}
+    for file in files:
+        data = normalize_photo(file)
+        prepared[hashlib.sha256(data).hexdigest()] = data
+    existing = set(item.photos.values_list("digest", flat=True))
+    prepared = {digest: data for digest, data in prepared.items() if digest not in existing}
+    if not prepared:
+        raise ValidationError("These photos are already attached.")
+    invalidate(item, review=True)
+    item.save()
+    position = (item.photos.order_by("-position").values_list("position", flat=True).first() or 0) + 1
+    saved = []
+    try:
+        for digest, data in prepared.items():
+            photo = Photo(item=item, digest=digest, position=position, purpose=purpose)
+            photo.image.save(f"{uuid.uuid4().hex}.jpg", ContentFile(data), save=False)
+            saved.append((photo.image.storage, photo.image.name))
+            photo.save()
+            position += 1
+    except Exception:
+        for storage, filename in saved:
+            with suppress(OSError):
+                storage.delete(filename)
+        raise
+
+
+def delete_photo_file(photo):
+    storage, filename = photo.image.storage, photo.image.name
+
+    def remove_file():
+        with suppress(OSError):
+            storage.delete(filename)
+
+    transaction.on_commit(remove_file)

@@ -1,0 +1,665 @@
+import csv
+import hashlib
+import io
+import zipfile
+from datetime import datetime, time, timedelta, timezone as utc
+from functools import wraps
+
+from django import forms
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth.views import LoginView
+from django.core import signing
+from django.core.exceptions import ValidationError
+from django.core.paginator import Paginator
+from django.db import IntegrityError, transaction
+from django.db.models import Q, Sum
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.utils.crypto import salted_hmac
+from django.views.decorators.http import require_POST
+
+from . import credentials
+from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
+from .drafts import DraftForm, eligibility, make_drafts, master
+from .forms import AssistedForm, ComparableForm, FactsForm, PhotoMetaForm, PriceForm, SaleForm
+from .inventory import audit, check_edit, delete_photo_file, invalidate, store_photos
+from .media import DELIVERY_AGE, SALT
+from .models import (
+    Channel, Comparable, ComparableKind, Connection, Item, ItemKind, ItemRevision, ItemStatus, Listing, ListingDraft, ListingState,
+    LoginWindow, Operation, OperationKind, OperationState, Photo, PriceSnapshot, Sale, Tag, Thread,
+)
+from .operations import IN_PROGRESS, approve_publish, confirm_ended, end_job, enqueue, mark_sold, refresh_item, register_assisted
+from .pricing import update_evidence
+from .providers.base import ProviderError
+from .tasks import notify_worker
+
+
+class OwnerLogin(LoginView):
+    template_name = "registration/login.html"
+
+    def post(self, request, *args, **kwargs):
+        now = timezone.now()
+        addr = request.META.get("REMOTE_ADDR", "")
+        username = request.POST.get("username", "").strip().lower()[:150]
+        keys = [
+            (salted_hmac("sellhub.login.ip", addr, algorithm="sha256").hexdigest(), 30),
+            (salted_hmac("sellhub.login.owner", username, algorithm="sha256").hexdigest(), 8),
+        ]
+        LoginWindow.objects.filter(expires_at__lt=now - timedelta(days=1)).delete()
+        with transaction.atomic():
+            windows = []
+            for key, limit in sorted(keys):
+                row, _ = LoginWindow.objects.select_for_update().get_or_create(pk=key,
+                                                                               defaults={"expires_at": now})
+                if row.expires_at <= now:
+                    row.attempts, row.expires_at = 0, now + timedelta(minutes=10)
+                if row.attempts >= limit:
+                    return HttpResponse("Too many sign-in attempts. Try again in ten minutes.", status=429)
+                windows.append(row)
+            for row in windows:
+                row.attempts += 1
+                row.save()
+        response = super().post(request, *args, **kwargs)
+        if response.status_code == 302:
+            LoginWindow.objects.filter(pk=keys[1][0]).delete()
+        return response
+
+
+def owned(request, item_id, *, lock=False):
+    qs = Item.objects.select_for_update() if lock else Item.objects
+    return get_object_or_404(qs, pk=item_id, owner=request.user)
+
+
+def form_values(form):
+    if not form.is_valid():
+        raise ValidationError([f"{form.fields[field].label or field.replace('_', ' ').title()}: {message}"
+                               if field in form.fields else message
+                               for field, errors in form.errors.items() for message in errors])
+    return form.cleaned_data
+
+
+def item_action(fn):
+    @wraps(fn)
+    @require_POST
+    def view(request, item_id, **kwargs):
+        try:
+            with transaction.atomic():
+                item = owned(request, item_id, lock=True)
+                target = fn(request, item, **kwargs)
+                notify_worker()
+        except ValidationError as error:
+            for message in error.messages:
+                messages.error(request, message)
+        except IntegrityError:
+            messages.error(request, "A matching SKU, listing, or operation already exists.")
+        else:
+            if target is not None:
+                return target
+        return redirect("detail", item_id=item_id)
+
+    return view
+
+
+def dashboard(request):
+    all_items = Item.objects.filter(owner=request.user)
+    stats = {
+        "total": all_items.count(), "active": all_items.filter(status=ItemStatus.ACTIVE).count(),
+        "sold": all_items.filter(status__in=[ItemStatus.SOLD_CLOSED, ItemStatus.SOLD_PENDING]).count(),
+        "cost": all_items.aggregate(value=Sum("cost"))["value"],
+        "revenue": all_items.filter(status=ItemStatus.ACTIVE).aggregate(value=Sum("ask"))["value"],
+    }
+    items = all_items.prefetch_related("photos", "tags", "listings")
+    q = request.GET.get("q", "").strip()[:120]
+    status, category = request.GET.get("status", ""), request.GET.get("category", "")
+    if q:
+        items = items.filter(Q(title__icontains=q) | Q(sku__icontains=q) | Q(tags__name__icontains=q)).distinct()
+    if status in ItemStatus.values:
+        items = items.filter(status=status)
+    if category in ItemKind.values:
+        items = items.filter(category=category)
+    context = {"stats": stats, "page": Paginator(items, 30).get_page(request.GET.get("page")), "q": q,
+               "status": status, "category": category, "statuses": ItemStatus.choices, "categories": ItemKind.choices}
+    template = "resale/item_rows.html" if request.headers.get("HX-Request") else "resale/dashboard.html"
+    return render(request, template, context)
+
+
+def new_item(request):
+    if request.method == "POST":
+        try:
+            with transaction.atomic():
+                item = Item.objects.create(owner=request.user)
+                if request.FILES:
+                    store_photos(item, request.FILES.getlist("photos"), Photo.Purpose.OTHER)
+                audit(item, "Draft created", actor=request.user)
+        except ValidationError as error:
+            for message in error.messages:
+                messages.error(request, message)
+        else:
+            return redirect("detail", item_id=item.pk)
+    return render(request, "resale/new.html")
+
+
+def current_analysis(item):
+    return item.analyses.filter(revision=item.revision).order_by("-pk").first()
+
+
+def initial_facts(item, analysis):
+    initial = {"version": item.version, **{key: getattr(item, key) for key in FactsForm.item_fields}, **item.facts,
+               "tags": ", ".join(item.tags.values_list("name", flat=True))}
+    if analysis and not item.approved_at:
+        proposal = analysis.proposal
+        mapping = {"product_name": "title", "manufacturer_part_number": "part_number", "item_kind": "category",
+                   "observed_condition": "condition"}
+        for key in ("brand", "model", "variant", "size", "color", "barcode", "material", *mapping):
+            target = mapping.get(key, key)
+            if proposal.get(key) and (not initial.get(target) or (target == "category" and not item.facts)):
+                limit = FactsForm.base_fields[target].max_length if target != "category" else 80
+                initial[target] = proposal[key][:limit]
+    return initial
+
+
+def detail(request, item_id):
+    item = owned(request, item_id)
+    analysis = current_analysis(item)
+    if item.approved_at and not analysis:
+        approved = item.approved_revisions.filter(revision=item.revision).select_related("analysis").first()
+        analysis = approved.analysis if approved else None
+    snapshot = item.price_snapshots.filter(revision=item.revision).first()
+    connections = {row.channel: row for row in Connection.objects.filter(owner=request.user, enabled=True)
+                   if row.encrypted_credentials and row.environment == publish_environment(row.channel)}
+    cards, available = [], []
+    drafts = {}
+    for draft in item.drafts.filter(revision=item.revision).order_by("pk"):
+        drafts[draft.channel] = draft
+    for value, label in Channel.choices:
+        draft = drafts.get(value)
+        allowed = eligibility(item, value)
+        status = "Assisted"
+        if not allowed or (value == Channel.ETSY and (not draft or not draft.snapshot.get("reviewed"))):
+            status = "Not eligible" if not allowed else "Eligibility review required"
+        elif value in DIRECT:
+            status = "Direct publish" if value in connections else "Not connected"
+        card = {"key": value, "label": label, "status": status, "draft": draft, "env": connections.get(value)}
+        if draft and draft.approved_at:
+            card["approved"] = draft.snapshot
+        if draft and not draft.approved_at:
+            card["form"] = DraftForm(value, initial=draft.snapshot, prefix=value)
+            card["can_select"] = draft.snapshot.get("reviewed") and status in {"Assisted", "Direct publish"}
+        if value in ASSISTED:
+            card["open_url"] = ASSISTED[value][0]
+            available.append((value, label))
+        cards.append(card)
+    assisted = AssistedForm(initial={"price": item.ask})
+    assisted.fields["channel"].choices = available
+    buckets = [(kind, label, snapshot.comparables.filter(kind=kind).order_by("-retrieved_at"),
+                snapshot.evidence.get(kind)) for kind, label in ComparableKind.choices] if snapshot else []
+    return render(request, "resale/detail.html", {
+        "item": item, "analysis": analysis, "facts_form": FactsForm(initial=initial_facts(item, analysis)),
+        "photo_form": PhotoMetaForm(), "price_form": PriceForm(initial={"revision": item.revision,
+            "ask": item.ask, "floor": item.floor, "strategy": snapshot.strategy if snapshot and snapshot.strategy else "manual"}),
+        "comp_form": ComparableForm(), "sale_form": SaleForm(), "assisted_form": assisted,
+        "cards": cards, "snapshot": snapshot, "buckets": buckets, "master": master(item) if item.approved_at else "",
+        "ai_enabled": bool(settings.OPENAI_API_KEY), **progress_context(item),
+    })
+
+
+@item_action
+def photos(request, item):
+    check_edit(item)
+    data = form_values(PhotoMetaForm(request.POST))
+    store_photos(item, request.FILES.getlist("photos"), data["purpose"] or Photo.Purpose.OTHER)
+    audit(item, "Photos added", actor=request.user, revision=item.revision)
+
+
+@item_action
+def photo_action(request, item, photo_id):
+    check_edit(item)
+    photo = get_object_or_404(item.photos, pk=photo_id)
+    action = request.POST.get("action")
+    if action == "remove":
+        delete_photo_file(photo)
+        photo.delete()
+    elif action in {"up", "down"}:
+        photos_list = list(item.photos.all())
+        index = photos_list.index(photo)
+        target = index + (-1 if action == "up" else 1)
+        if not 0 <= target < len(photos_list):
+            return
+        photos_list[index], photos_list[target] = photos_list[target], photos_list[index]
+        for position, row in enumerate(photos_list, start=1):
+            row.position = position
+        Photo.objects.bulk_update(photos_list, ["position"])
+    else:
+        raise ValidationError("Choose a photo action.")
+    invalidate(item, review=True)
+    item.save()
+    audit(item, "Photo order or attachments changed", actor=request.user, revision=item.revision)
+
+
+def photo_response(photo, *, download=False):
+    try:
+        handle = photo.image.open("rb")
+    except OSError:
+        raise Http404 from None
+    response = FileResponse(handle, content_type="image/jpeg", as_attachment=download, filename=f"photo-{photo.pk}.jpg")
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+def photo(request, photo_id):
+    row = get_object_or_404(Photo, pk=photo_id, item__owner=request.user)
+    return photo_response(row, download=request.GET.get("download") == "1")
+
+
+def shared_photo(request, photo_id, token):
+    try:
+        grant = signing.loads(token, salt=SALT, max_age=DELIVERY_AGE)
+    except signing.BadSignature:
+        raise Http404 from None
+    if grant.get("photo") != photo_id or grant.get("channel") not in {Channel.EBAY, Channel.REVERB}:
+        raise Http404
+    draft = get_object_or_404(ListingDraft, pk=grant.get("draft"), channel=grant["channel"], approved_at__isnull=False)
+    if photo_id not in draft.snapshot.get("photo_ids", []):
+        raise Http404
+    return photo_response(get_object_or_404(Photo, pk=photo_id, item=draft.item))
+
+
+@item_action
+def confirm_details(request, item):
+    data = form_values(FactsForm(request.POST))
+    check_edit(item, data["version"])
+    if Item.objects.filter(owner=item.owner, sku=data["sku"]).exclude(pk=item.pk).exists():
+        raise ValidationError("This SKU already exists.")
+    analysis = current_analysis(item)
+    if not analysis and item.approved_at:
+        prior = item.approved_revisions.filter(revision=item.revision).first()
+        analysis = prior.analysis if prior else None
+    previous = {key: getattr(item, key) for key in FactsForm.item_fields}
+    facts = {key: data[key] for key in FactsForm.fact_fields if data[key]}
+    for key in FactsForm.item_fields:
+        setattr(item, key, data[key])
+    changed = not item.approved_at or item.facts != facts or any(previous[key] != data[key]
+        for key in ("title", "category", "condition", "condition_notes", "description", "sku"))
+    item.facts = facts
+    item.approved_at = timezone.now()
+    if changed:
+        invalidate(item)
+    else:
+        item.version += 1
+    item.save()
+    item.tags.set([Tag.objects.get_or_create(owner=item.owner, name=tag)[0] for tag in data["tags"]])
+    if changed:
+        ItemRevision.objects.create(item=item, revision=item.revision, analysis=analysis, owner_facts={
+            "title": item.title, "category": item.get_category_display(), "condition": item.condition,
+            "condition_notes": item.condition_notes, "description": item.description, "attributes": item.facts,
+            "photo_ids": list(item.photos.values_list("pk", flat=True)),
+        })
+    audit(item, "Item facts confirmed", actor=request.user, revision=item.revision)
+
+
+@item_action
+def analyze(request, item):
+    check_edit(item)
+    if not settings.OPENAI_API_KEY or not item.photos.exists():
+        raise ValidationError("Configure OpenAI and add a photo, or enter details manually.")
+    type(item.owner).objects.select_for_update().get(pk=item.owner_id)
+    if item.operations.filter(kind=OperationKind.ANALYZE, state__in=IN_PROGRESS).exists():
+        return
+    count = Operation.objects.filter(owner=item.owner, kind=OperationKind.ANALYZE,
+                                     created_at__gte=timezone.now() - timedelta(days=1)).count()
+    if count >= settings.AI_DAILY_ANALYSES:
+        raise ValidationError("The 24-hour photo analysis limit has been reached.")
+    op = enqueue(item.owner, OperationKind.ANALYZE, f"analyze:{item.pk}:{count}:{timezone.now().timestamp()}", item=item)
+    messages.info(request, "Photo analysis queued. Its observations will appear here when ready.")
+    return redirect("job", operation_id=op.pk)
+
+
+@item_action
+def research(request, item):
+    check_edit(item)
+    if not item.approved_at:
+        raise ValidationError("Confirm item details first.")
+    if item.operations.filter(kind=OperationKind.RESEARCH, state__in=IN_PROGRESS).exists():
+        return
+    if item.operations.filter(kind=OperationKind.RESEARCH, created_at__gte=timezone.now() - timedelta(minutes=1)).exists():
+        raise ValidationError("Wait a minute before requesting research again.")
+    op = enqueue(item.owner, OperationKind.RESEARCH, f"research:{item.pk}:{timezone.now().timestamp()}", item=item)
+    return redirect("job", operation_id=op.pk)
+
+
+@item_action
+def add_comparable(request, item):
+    check_edit(item)
+    if not item.approved_at:
+        raise ValidationError("Confirm item details first.")
+    values = form_values(ComparableForm(request.POST))
+    snapshot, _ = PriceSnapshot.objects.get_or_create(item=item, revision=item.revision)
+    url = values["url"]
+    if not url.lower().startswith("https://"):
+        raise ValidationError("Enter an HTTPS link to the source.")
+    day = values.pop("listed_date")
+    values["listed_at"] = datetime.combine(day, time.min, tzinfo=utc.utc) if day else None
+    values["currency"] = values["currency"].upper()
+    Comparable.objects.create(snapshot=snapshot, provider="owner", source_id=hashlib.sha256(url.encode()).hexdigest(), **values)
+
+
+@item_action
+def review_comparable(request, item, comp_id):
+    check_edit(item)
+    comparison = get_object_or_404(Comparable, pk=comp_id, snapshot__item=item, snapshot__revision=item.revision)
+    decision = request.POST.get("decision")
+    if decision not in {"exclude", "include"} or (decision == "include" and comparison.currency != "USD"):
+        raise ValidationError("Only USD evidence can be included.")
+    comparison.included = decision == "include"
+    comparison.reviewed = True
+    comparison.save(update_fields=["included", "reviewed"])
+    update_evidence(comparison.snapshot)
+
+
+@item_action
+def price(request, item):
+    data = form_values(PriceForm(request.POST))
+    check_edit(item)
+    if not item.approved_at or data["revision"] != item.revision:
+        raise ValidationError("These prices apply to a stale item revision. Reload and review the current facts.")
+    if item.listings.exclude(state__in=Listing.CLOSED).filter(price__lt=data["floor"]).exists():
+        raise ValidationError("End any open listing below the new floor before saving it.")
+    snapshot, _ = PriceSnapshot.objects.get_or_create(item=item, revision=item.revision)
+    if data["strategy"] != "manual" and not snapshot.evidence.get("strategies"):
+        raise ValidationError("Include at least two reviewed sources of the same price type for a strategy.")
+    snapshot.ask, snapshot.floor, snapshot.strategy = data["ask"], data["floor"], data["strategy"]
+    snapshot.save()
+    item.ask, item.floor = snapshot.ask, snapshot.floor
+    item.version += 1
+    item.save(update_fields=["ask", "floor", "version", "updated_at"])
+    item.drafts.filter(approved_at__isnull=True).delete()
+    refresh_item(item)
+    audit(item, "Ask and floor confirmed", actor=request.user, revision=item.revision)
+
+
+@item_action
+def generate(request, item):
+    check_edit(item)
+    defaults = {row.channel: row.defaults for row in Connection.objects.filter(owner=item.owner, enabled=True)}
+    make_drafts(item, defaults)
+    refresh_item(item)
+
+
+@item_action
+def edit_draft(request, item, draft_id):
+    check_edit(item)
+    draft = get_object_or_404(item.drafts, pk=draft_id, revision=item.revision, approved_at__isnull=True)
+    data = form_values(DraftForm(draft.channel, request.POST, prefix=draft.channel))
+    if not item.floor or data["price"] < item.floor:
+        raise ValidationError("The channel price must meet the approved minimum.")
+    draft.snapshot = {**draft.snapshot, **data, "price": str(data["price"]), "reviewed": True}
+    draft.save(update_fields=["snapshot"])
+
+
+@item_action
+def publish_selected(request, item):
+    try:
+        ids = {int(value) for value in request.POST.getlist("draft")}
+    except ValueError:
+        raise ValidationError("Invalid preview selection.") from None
+    approve_publish(item, ids)
+    messages.info(request, "Selected previews approved. Direct publication jobs are tracked below.")
+
+
+@item_action
+def assisted(request, item):
+    data = form_values(AssistedForm(request.POST))
+    register_assisted(item, data["channel"], data["url"], data["price"])
+
+
+@item_action
+def sold(request, item):
+    data = form_values(SaleForm(request.POST))
+    sale = mark_sold(item, data["channel"], data["price"])
+    if "application/json" in request.headers.get("Accept", ""):
+        return JsonResponse({"batch": str(sale.pk)}, status=202)
+    return redirect("sale_progress", sale_id=sale.pk)
+
+
+@item_action
+def relist(request, item):
+    if item.status != ItemStatus.SOLD_CLOSED or request.POST.get("approve") != "yes":
+        raise ValidationError("Close or confirm all endings before approving a canceled-sale relist.")
+    item.sales.filter(canceled_at__isnull=True).update(canceled_at=timezone.now())
+    item.status = ItemStatus.REVIEW
+    invalidate(item, review=True)
+    item.save()
+    audit(item, "Canceled sale and approved a new listing cycle", actor=request.user, revision=item.revision)
+
+
+@item_action
+def archive(request, item):
+    if item.status == ItemStatus.ARCHIVED:
+        item.status = ItemStatus.DRAFT
+        refresh_item(item)
+    else:
+        check_edit(item)
+        if item.listings.exclude(state__in=Listing.CLOSED).exists():
+            raise ValidationError("End open listings before archiving.")
+        item.status = ItemStatus.ARCHIVED
+    item.version += 1
+    item.save()
+    audit(item, "Archive state changed", actor=request.user, state=item.status)
+
+
+@item_action
+def delete_draft(request, item):
+    if request.POST.get("confirm") != "yes":
+        raise ValidationError("Confirm permanent deletion of this draft.")
+    if item.listings.exists() or item.sales.exists() or item.approved_at:
+        raise ValidationError("Only unapproved drafts without listing or sale history can be deleted.")
+    for row in item.photos.all():
+        delete_photo_file(row)
+    item.delete()
+    return redirect("dashboard")
+
+
+@item_action
+def listing_action(request, item, listing_id):
+    listing = get_object_or_404(item.listings, pk=listing_id)
+    action = request.POST.get("action")
+    if action == "confirm":
+        if request.POST.get("confirm") != "yes":
+            raise ValidationError("Confirm you removed or closed the listing on the marketplace.")
+        confirm_ended(item, listing)
+    elif action == "end" and listing.state not in Listing.CLOSED:
+        if listing.operations.filter(kind__in=[OperationKind.PUBLISH, OperationKind.SYNC], state__in=IN_PROGRESS).exists():
+            raise ValidationError("Wait for the current listing job to finish.")
+        end_job(item, listing)
+        refresh_item(item)
+    elif action == "sync" and listing.connection_id and listing.state not in Listing.CLOSED:
+        if listing.operations.filter(state__in=IN_PROGRESS).exists():
+            raise ValidationError("Verification is already scheduled.")
+        enqueue(item.owner, OperationKind.SYNC, f"sync:{listing.pk}:{timezone.now().timestamp()}",
+                item=item, listing=listing)
+    else:
+        raise ValidationError("This listing action is unavailable.")
+
+
+def progress_context(item):
+    listings = list(item.listings.select_related("connection"))
+    for listing in listings:
+        listing.manage_url = seller_dashboard(listing)
+    return {"item": item, "listings": listings,
+            "working": item.operations.filter(state__in=IN_PROGRESS).exists(),
+            "recent_jobs": item.operations.order_by("-created_at")[:8]}
+
+
+def progress(request, item_id):
+    return render(request, "resale/progress.html", progress_context(owned(request, item_id)))
+
+
+def sale_progress(request, sale_id):
+    sale = get_object_or_404(Sale.objects.select_related("item"), pk=sale_id, item__owner=request.user)
+    return render(request, "resale/sale.html", {"sale": sale, **progress_context(sale.item)})
+
+
+def job(request, operation_id):
+    operation = get_object_or_404(Operation, pk=operation_id, owner=request.user)
+    return render(request, "resale/job_status.html" if request.headers.get("HX-Request") else "resale/job.html",
+                  {"op": operation, "working": operation.state in IN_PROGRESS})
+
+
+def activity(request, item_id):
+    item = owned(request, item_id)
+    return render(request, "resale/activity.html", {"item": item, "events": item.activity.order_by("-at")[:100], "revisions": item.approved_revisions.all()[:30]})
+
+
+def assets(request, item_id, draft_id):
+    item = owned(request, item_id)
+    draft = get_object_or_404(item.drafts, pk=draft_id, approved_at__isnull=False, channel__in=ASSISTED)
+    output = io.BytesIO()
+    data = draft.snapshot
+    with zipfile.ZipFile(output, "w") as package:
+        package.writestr("listing.txt", "\n".join([data["title"], "", data["body"], "", f"Price: USD {data['price']}",
+                                                  f"Category: {data['category']}", f"Delivery: {data['shipping']}"]))
+        photos_map = item.photos.in_bulk(data["photo_ids"])
+        for index, pk in enumerate(data["photo_ids"], start=1):
+            if pk not in photos_map:
+                raise Http404("An approved photo is missing. Prepare a new preview.")
+            with photos_map[pk].image.open("rb") as file:
+                package.writestr(f"photo-{index}.jpg", file.read())
+    output.seek(0)
+    return FileResponse(output, as_attachment=True, filename=f"{item.sku}-{draft.channel}.zip")
+
+
+def export_inventory(request):
+    response = HttpResponse(content_type="text/csv")
+    response["Content-Disposition"] = 'attachment; filename="sellhub-inventory.csv"'
+    writer = csv.writer(response)
+    writer.writerow(["sku", "title", "category", "condition", "state", "ask_usd", "floor_usd", "cost_usd", "tags"])
+
+    def safe(value):
+        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+            return "'" + value
+        return value
+
+    for item in Item.objects.filter(owner=request.user).prefetch_related("tags").iterator(chunk_size=200):
+        writer.writerow(map(safe, (item.sku, item.title, item.category, item.condition, item.status, item.ask, item.floor,
+                                   item.cost, ", ".join(tag.name for tag in item.tags.all()))))
+    return response
+
+
+class ReverbConnectionForm(forms.Form):
+    shop_id = forms.RegexField(r"^\d+$", max_length=40, label="Expected shop ID")
+    shop_slug = forms.RegexField(r"^[a-z0-9-]+$", max_length=120, label="Expected shop URL slug")
+    token = forms.CharField(widget=forms.PasswordInput, max_length=1024, label="Personal access token")
+
+
+class DefaultsForm(forms.Form):
+    def __init__(self, channel, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        fields = {
+            Channel.EBAY: {"location": "US merchant location key", "fulfillment": "Fulfillment policy ID",
+                           "payment": "Payment policy ID", "return_policy": "Return policy ID"},
+            Channel.REVERB: {"shipping_profile": "Shipping profile ID"},
+            Channel.ETSY: {"shipping_profile": "Shipping profile ID", "processing_profile": "Processing profile ID"},
+        }
+        for key, label in fields[channel].items():
+            self.fields[key] = forms.RegexField(r"^[A-Za-z0-9_-]+$", max_length=100, required=False, label=label)
+
+
+def connections(request):
+    rows = Connection.objects.filter(owner=request.user)
+    return render(request, "resale/connections.html", {
+        "connections": [(row, DefaultsForm(row.channel, initial=row.defaults)) for row in rows],
+        "reverb_form": ReverbConnectionForm(), "ebay_ready": credentials.oauth_ready(Channel.EBAY),
+        "etsy_ready": credentials.oauth_ready(Channel.ETSY), "ebay_env": settings.EBAY_ENV,
+        "reverb_env": settings.REVERB_ENV, "ai_enabled": bool(settings.OPENAI_API_KEY),
+        "ai_limit": settings.AI_DAILY_ANALYSES, "ai_model": settings.OPENAI_MODEL,
+    })
+
+
+@require_POST
+def oauth_start(request, channel):
+    if channel not in {Channel.EBAY, Channel.ETSY}:
+        raise Http404
+    try:
+        return redirect(credentials.authorize(request, channel))
+    except ProviderError as error:
+        messages.error(request, str(error))
+        return redirect("connections")
+
+
+def oauth_callback(request, channel):
+    if channel not in {Channel.EBAY, Channel.ETSY}:
+        raise Http404
+    try:
+        connection = credentials.complete(request, channel)
+    except ProviderError as error:
+        messages.error(request, str(error))
+    else:
+        messages.success(request, f"{connection.get_channel_display()} seller account connected.")
+    return redirect("connections")
+
+
+@require_POST
+def reverb_connect(request):
+    try:
+        data = form_values(ReverbConnectionForm(request.POST))
+        credentials.connect_reverb(request.user, data["token"], data["shop_id"], data["shop_slug"])
+    except ValidationError as error:
+        for message in error.messages:
+            messages.error(request, message)
+    except ProviderError as error:
+        messages.error(request, str(error))
+    else:
+        messages.success(request, "Reverb seller shop verified and connected.")
+    return redirect("connections")
+
+
+@require_POST
+def connection_action(request, connection_id):
+    try:
+        with transaction.atomic():
+            row = get_object_or_404(Connection.objects.select_for_update(), pk=connection_id, owner=request.user)
+            if request.POST.get("action") == "disconnect":
+                busy = Operation.objects.filter(listing__connection=row, state__in=IN_PROGRESS).exists()
+                if busy:
+                    raise ValidationError("Wait for pending marketplace jobs before disconnecting.")
+                row.enabled = False
+                row.encrypted_credentials = ""
+                row.expires_at = None
+                row.save(update_fields=["enabled", "encrypted_credentials", "expires_at"])
+                messages.success(request, "Disconnected. Tracked listings remain in the inventory.")
+            else:
+                data = form_values(DefaultsForm(row.channel, request.POST))
+                row.defaults = {**row.defaults, **data}
+                row.save(update_fields=["defaults"])
+                messages.success(request, "Saved defaults for new listing previews.")
+    except ValidationError as error:
+        for message in error.messages:
+            messages.error(request, message)
+    return redirect("connections")
+
+
+def inbox(request, thread_id=None):
+    threads = Thread.objects.filter(connection__owner=request.user).select_related("connection")[:100]
+    thread = get_object_or_404(Thread, connection__owner=request.user, pk=thread_id) if thread_id else None
+    last = Operation.objects.filter(owner=request.user, kind=OperationKind.INBOX).order_by("-created_at").first()
+    return render(request, "resale/inbox.html", {"threads": threads, "thread": thread, "last": last})
+
+
+@require_POST
+def refresh_inbox(request):
+    connection = Connection.objects.filter(owner=request.user, channel=Channel.EBAY, enabled=True).first()
+    if not connection:
+        messages.error(request, "Connect the original eBay seller account first.")
+        return redirect("inbox")
+    with transaction.atomic():
+        connection = Connection.objects.select_for_update().get(pk=connection.pk)
+        if not Operation.objects.filter(owner=request.user, kind=OperationKind.INBOX,
+                                        created_at__gte=timezone.now() - timedelta(minutes=1)).exists():
+            op = enqueue(request.user, OperationKind.INBOX,
+                         f"inbox:{connection.pk}:{timezone.now().timestamp()}", payload={"connection": connection.pk})
+            notify_worker()
+            return redirect("job", operation_id=op.pk)
+    messages.info(request, "Wait a minute between inbox syncs.")
+    return redirect("inbox")

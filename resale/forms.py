@@ -1,0 +1,99 @@
+from decimal import Decimal
+
+from django import forms
+
+from .models import Channel, ComparableKind, ItemKind, Photo
+
+
+def usd(required=True):
+    return forms.DecimalField(min_value=Decimal("0.01"), max_digits=12, decimal_places=2, required=required)
+
+
+class FactsForm(forms.Form):
+    version = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
+    sku = forms.RegexField(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", max_length=40)
+    title = forms.CharField(max_length=200)
+    category = forms.ChoiceField(choices=ItemKind.choices)
+    brand = forms.CharField(max_length=120, required=False)
+    model = forms.CharField(max_length=120, required=False)
+    part_number = forms.CharField(max_length=120, required=False, label="Manufacturer part number")
+    variant = forms.CharField(max_length=120, required=False, label="Variant / capacity / edition")
+    size = forms.CharField(max_length=120, required=False)
+    color = forms.CharField(max_length=80, required=False)
+    material = forms.CharField(max_length=120, required=False)
+    barcode = forms.CharField(max_length=50, required=False, label="UPC or barcode")
+    condition = forms.CharField(max_length=80)
+    condition_notes = forms.CharField(widget=forms.Textarea(attrs={"rows": 3}), required=False, max_length=2000)
+    tested = forms.ChoiceField(choices=[("", "Unknown or not applicable"), ("working", "Tested and working"),
+                                      ("untested", "Untested"), ("faulty", "Tested, with faults")], required=False)
+    accessories = forms.CharField(max_length=400, required=False)
+    description = forms.CharField(widget=forms.Textarea(attrs={"rows": 4}), required=False, max_length=10000)
+    tags = forms.CharField(required=False, max_length=300)
+    cost = forms.DecimalField(min_value=0, max_digits=12, decimal_places=2, required=False)
+    notes = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}), required=False, max_length=2000)
+    confirmed = forms.BooleanField(label="I verified these facts and condition details")
+
+    item_fields = ("sku", "title", "category", "condition", "condition_notes", "description", "cost", "notes")
+    fact_fields = ("brand", "model", "part_number", "variant", "size", "color", "material", "barcode",
+                   "tested", "accessories")
+
+    def clean(self):
+        values = super().clean()
+        if values.get("category") == ItemKind.CLOTHING and not values.get("size"):
+            self.add_error("size", "Enter the labeled size or explicitly enter Unknown.")
+        if values.get("category") in {ItemKind.COMPONENT, ItemKind.GEAR} and not values.get("tested"):
+            self.add_error("tested", "Confirm whether you tested the item.")
+        return values
+
+    def clean_tags(self):
+        tags = sorted({tag.strip().lower() for tag in self.cleaned_data["tags"].split(",") if tag.strip()})
+        if any(len(tag) > 48 for tag in tags):
+            raise forms.ValidationError("Tags can be at most 48 characters each.")
+        return tags
+
+
+class PriceForm(forms.Form):
+    revision = forms.IntegerField(min_value=1, widget=forms.HiddenInput)
+    ask = usd()
+    floor = usd()
+    strategy = forms.ChoiceField(choices=[("manual", "Owner's price"), ("quick", "Quick"),
+                                        ("balanced", "Balanced"), ("patient", "Patient")])
+
+    def clean(self):
+        values = super().clean()
+        if "ask" in values and "floor" in values and values["floor"] > values["ask"]:
+            self.add_error("floor", "The floor must be at or below the ask.")
+        return values
+
+
+class ComparableForm(forms.Form):
+    url = forms.URLField(max_length=800, assume_scheme="https")
+    title = forms.CharField(max_length=300)
+    amount = usd()
+    currency = forms.RegexField(r"^[A-Za-z]{3}$", initial="USD")
+    condition = forms.CharField(max_length=100, required=False)
+    kind = forms.ChoiceField(choices=[
+        (ComparableKind.MANUAL, "Other owner-entered evidence"),
+        (ComparableKind.SOLD, "Displayed as sold"),
+        (ComparableKind.ASK, "Active asking price"),
+    ])
+    listed_date = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
+    match_reason = forms.CharField(max_length=300, required=False, label="Match or exclusion notes")
+
+
+class PhotoMetaForm(forms.Form):
+    purpose = forms.ChoiceField(choices=Photo.Purpose.choices, required=False)
+
+
+class SaleForm(forms.Form):
+    channel = forms.ChoiceField(choices=[("", "Unspecified"), *Channel.choices], required=False,
+                                label="Sold on", widget=forms.Select(attrs={"id": "sale-channel"}))
+    price = usd(required=False)
+    price.widget.attrs["id"] = "sale-price"
+    price.label = "Sale price (USD)"
+
+
+class AssistedForm(forms.Form):
+    channel = forms.ChoiceField(choices=Channel.choices)
+    url = forms.URLField(max_length=800, assume_scheme="https", label="Listing URL")
+    price = usd()

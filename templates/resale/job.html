@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block title %}{{ op.get_kind_display }} · Sell Hub{% endblock %}
+{% block content %}
+{% if op.item %}<a class="back" href="{% url 'detail' op.item.pk %}">← {{ op.item }}</a>{% else %}<a class="back" href="{% url 'inbox' %}">← Inbox</a>{% endif %}
+<div class="page-title"><h1>{{ op.get_kind_display }}</h1></div>
+<section class="panel narrow">{% include 'resale/job_status.html' %}</section>
+{% endblock %}

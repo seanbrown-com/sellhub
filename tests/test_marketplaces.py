@@ -1,0 +1,379 @@
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from django.urls import reverse
+from django.utils import timezone
+
+from resale.credentials import access_token, connect
+from resale.drafts import DraftForm
+from resale.inbox import rows, save_inbox
+from resale.models import Channel, Item, Listing, ListingDraft, ListingState, Operation, OperationKind, Sale
+from resale.operations import approve_publish, mark_sold
+from resale.providers.base import ProviderError
+from resale.tasks import run_operation
+from tests.test_workflow import priced, reviewed
+
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def encryption(settings):
+    settings.MARKETPLACE_KEYS = [Fernet.generate_key().decode()]
+    settings.REVERB_ENV = "sandbox"
+
+
+def setup_direct(item, channel, encryption, **snapshot):
+    account = "123"
+    defaults = {"shop_slug": "test-music"} if channel == Channel.REVERB else {}
+    conn = connect(item.owner, channel, "sandbox" if channel != Channel.ETSY else "production",
+                   account, {"access_token": "provider-secret"}, [], defaults)
+    draft = ListingDraft.objects.create(item=item, channel=channel, revision=item.revision, snapshot={
+        "title": "Cymbal", "body": "Condition confirmed by owner", "price": "150.00", "reviewed": True,
+        "category": "12345", "condition_code": "USED_VERY_GOOD", "aspects": {"Brand": ["Zildjian"]},
+        "location": "warehouse", "fulfillment": "111", "payment": "222", "return_policy": "333", "shipping_profile": "1",
+        **snapshot,
+    })
+    approve_publish(item, {draft.pk})
+    return item.listings.get(channel=channel), item.operations.get(kind=OperationKind.PUBLISH, listing__channel=channel)
+
+
+def mocked_http(monkeypatch, handler):
+    transport = httpx.MockTransport(handler)
+
+    def send(method, url, **kwargs):
+        with httpx.Client(transport=transport) as client:
+            return client.request(method, url, **kwargs)
+
+    monkeypatch.setattr("resale.providers.base.httpx.request", send)
+
+
+def response(payload=None, status=200):
+    return httpx.Response(status, json=payload) if payload is not None else httpx.Response(status)
+
+
+def run(op, *, due=False):
+    if due:
+        Operation.objects.filter(pk=op.pk).update(next_at=timezone.now())
+    run_operation.apply(args=[str(op.pk)], throw=True)
+    op.refresh_from_db()
+
+
+def test_protected_token_storage_and_key_rotation(owner, encryption, settings):
+    row = connect(owner, Channel.EBAY, "sandbox", "seller-1", {"access_token": "provider-secret"}, [])
+    assert "provider-secret" not in row.encrypted_credentials
+    settings.MARKETPLACE_KEYS = [Fernet.generate_key().decode(), *settings.MARKETPLACE_KEYS]
+    assert access_token(row) == "provider-secret"
+    row.encrypted_credentials += "A" if "=" not in row.encrypted_credentials else ""
+    row.encrypted_credentials = row.encrypted_credentials[:-12]
+    row.save()
+    with pytest.raises(ProviderError, match="encrypted credentials"):
+        access_token(row)
+
+
+def test_etsy_form_rejects_ordinary_resale_and_made_to_order_vintage():
+    form = {
+        "title": "Cymbal", "body": "Used, unverified age", "price": "160", "category": "424",
+        "shipping_profile": "30", "processing_profile": "40", "who_made": "someone_else", "when_made": "made_to_order",
+    }
+    assert "eligibility" in DraftForm("etsy", form).errors
+    assert "when_made" in DraftForm("etsy", {**form, "eligibility": "vintage"}).errors
+    assert DraftForm("etsy", {**form, "eligibility": "vintage", "when_made": "1980s"}).is_valid()
+
+
+def test_publish_requires_approval_connection_attributes_and_floor(owner_client, priced, encryption):
+    owner_client.post(reverse("generate", args=[priced.pk]))
+    draft = priced.drafts.get(channel="ebay")
+    owner_client.post(reverse("publish", args=[priced.pk]), {"draft": [draft.pk]})
+    assert not Listing.objects.exists()
+    connect(priced.owner, Channel.EBAY, "sandbox", "seller-1", {"access_token": "sandbox-token"}, [])
+    invalid = {"ebay-title": "Cymbal", "ebay-body": "Cymbal", "ebay-price": "150", "ebay-category": "12",
+               "ebay-condition_code": "USED_GOOD", "ebay-location": "USA",
+               "ebay-fulfillment": "31", "ebay-payment": "32", "ebay-return_policy": "33"}
+    for changes in ({}, {"ebay-aspects": '{"Brand": ["Zildjian"]}', "ebay-price": "99"}):
+        owner_client.post(reverse("edit_draft", args=[priced.pk, draft.pk]), {**invalid, **changes})
+        owner_client.post(reverse("publish", args=[priced.pk]), {"draft": [draft.pk]})
+        assert not Listing.objects.exists()
+    owner_client.post(reverse("edit_draft", args=[priced.pk, draft.pk]), {**invalid, "ebay-aspects": '{"Brand": ["Zildjian"]}'})
+    owner_client.post(reverse("publish", args=[priced.pk]), {"draft": [draft.pk]})
+    assert Listing.objects.count() == 1
+
+
+def ebay_network(draft, *, before_publish=None, fail_end=False, sold_quantity=0):
+    import json
+
+    state = {"status": "UNPUBLISHED", "calls": []}
+
+    def handler(req):
+        method, path = req.method, req.url.path
+        state["calls"].append((method, path))
+        assert req.url.host == "api.sandbox.ebay.com"
+        if path.endswith("/oauth2/token"):
+            return response({"access_token": "application-token"})
+        if path.endswith("/offer"):
+            if method == "GET":
+                assert req.url.params["marketplace_id"] == "EBAY_US"
+                return response({"offers": []})
+            payload = json.loads(req.content)
+            assert payload["pricingSummary"]["price"]["currency"] == "USD"
+            assert payload["marketplaceId"] == "EBAY_US"
+            return response({"offerId": "441"}, 201)
+        if "/location/" in path:
+            return response({"merchantLocationStatus": "ENABLED", "location": {"address": {"country": "US"}}})
+        if "/sell/account/v1/" in path:
+            return response({"marketplaceId": "EBAY_US"})
+        if path.endswith("get_default_category_tree_id"):
+            return response({"categoryTreeId": "0"})
+        if path.endswith("get_item_aspects_for_category"):
+            return response({"aspects": [{"localizedAspectName": "Brand", "aspectConstraint": {"aspectRequired": True}}]})
+        if path.endswith("/get_item_condition_policies"):
+            assert req.url.params["filter"] == "categoryIds:{12345}"
+            return response({"itemConditionPolicies": [{"categoryId": "12345", "itemConditions": [{"conditionId": "4000"}]}]})
+        if "/inventory_item/" in path:
+            payload = json.loads(req.content)
+            assert req.headers["Content-Language"] == "en-US"
+            assert payload["condition"] == "USED_VERY_GOOD"
+            assert payload["product"]["aspects"] == {"Brand": ["Zildjian"]}
+            assert payload["product"]["imageUrls"][0].startswith("https://resale.example.com/delivery/photo/")
+            return response(status=204)
+        if path.endswith("/publish"):
+            if before_publish:
+                before_publish()
+            state["status"] = "PUBLISHED"
+            return response({"listingId": "54321"})
+        if path.endswith("/withdraw"):
+            if fail_end:
+                raise httpx.ReadTimeout("no response")
+            state["status"] = "UNPUBLISHED"
+            return response({"listingId": "54321"})
+        if path.endswith("/offer/441"):
+            if state.get("unavailable"):
+                return response({}, 404)
+            body = {"offerId": "441", "sku": draft.snapshot["remote_sku"], "marketplaceId": "EBAY_US",
+                    "status": state["status"]}
+            if state["status"] == "PUBLISHED":
+                body["listing"] = {"listingId": "54321", "listingStatus": "ACTIVE", "soldQuantity": sold_quantity}
+            return response(body)
+        pytest.fail(f"Unexpected eBay request {method} {path}")
+
+    return handler, state
+
+
+def test_ebay_us_publish_end_and_sale_freeze(priced, encryption, settings, monkeypatch):
+    settings.PUBLIC_BASE_URL = "https://resale.example.com"
+    listing, pub = setup_direct(priced, Channel.EBAY, encryption)
+    handler, state = ebay_network(listing.draft)
+    mocked_http(monkeypatch, handler)
+    run(pub)
+    listing.refresh_from_db()
+    assert listing.state == ListingState.ACTIVE
+    assert listing.url == "https://www.sandbox.ebay.com/itm/54321"
+    assert pub.state == "verified"
+    sale = mark_sold(priced)
+    ending = sale.operations.get()
+    run(ending)
+    priced.refresh_from_db()
+    listing.refresh_from_db()
+    assert priced.status == "sold_closed"
+    assert listing.state == ListingState.ENDED and listing.verification_source == "marketplace"
+    assert [path for _, path in state["calls"] if path.endswith("/withdraw")] == ["/sell/inventory/v1/offer/441/withdraw"]
+
+
+def test_timeout_end_retries_read_only_and_404_remains_unknown(priced, encryption, settings, monkeypatch):
+    settings.PUBLIC_BASE_URL = "https://resale.example.com"
+    listing, pub = setup_direct(priced, Channel.EBAY, encryption)
+    handler, state = ebay_network(listing.draft, fail_end=True)
+    mocked_http(monkeypatch, handler)
+    run(pub)
+    end = mark_sold(priced).operations.get()
+    run(end)
+    assert end.state == "pending_verification"
+    state["unavailable"] = True
+    for _ in range(5):
+        run(end, due=True)
+    assert end.state == "manual_action"
+    assert sum(path.endswith("/withdraw") for _, path in state["calls"]) == 1
+    priced.refresh_from_db()
+    assert priced.status == "sold_pending_delist"
+
+
+def test_inflight_publish_race_and_partial_sale_progress(owner_client, priced, encryption, settings, monkeypatch):
+    settings.PUBLIC_BASE_URL = "https://resale.example.com"
+    first, pub = setup_direct(priced, Channel.EBAY, encryption)
+    second, queued = setup_direct(priced, Channel.REVERB, encryption)
+    # A known but unreachable historical Reverb listing belongs in the checklist too.
+    queued.delete()
+    second.remote_id, second.state, second.url = "77", "unknown", "https://reverb.com/item/77-cymbal"
+    second.save()
+    owner_client.post(reverse("assisted", args=[priced.pk]), {
+        "channel": "offerup", "price": "150", "url": "https://offerup.com/item/detail/9fe870f7-e049-4bb5-91cf-aab88b44de66",
+    })
+
+    def during_publish():
+        current = Item.objects.get(pk=priced.pk)
+        sale = mark_sold(current)
+        eb_end = sale.operations.get(listing=first)
+        run(eb_end)
+        assert eb_end.state == "queued"
+
+    handler, state = ebay_network(first.draft, before_publish=during_publish)
+
+    def provider(req):
+        if "reverb.com" in req.url.host:
+            return response({}, 403)
+        return handler(req)
+
+    mocked_http(monkeypatch, provider)
+    run(pub)
+    sale = Sale.objects.get()
+    run(sale.operations.get(listing=first), due=True)
+    run(sale.operations.get(listing=second))
+    html = owner_client.get(reverse("sale_progress", args=[sale.pk])).content
+    assert b"End remaining listings" in html
+    assert b"Manual action required" in html
+    assert b"All tracked listings are closed" not in html
+    assert sale.operations.count() == 3
+    assert first.item_id == priced.pk
+
+
+def test_queued_publish_canceled_by_sale(priced, encryption, monkeypatch):
+    listing, op = setup_direct(priced, Channel.EBAY, encryption)
+    mark_sold(priced)
+    mocked_http(monkeypatch, lambda req: pytest.fail("A canceled publication reached a marketplace"))
+    run(op)
+    assert op.state == "canceled"
+    listing.refresh_from_db()
+    assert listing.state == "canceled"
+
+
+def test_reverb_ownership_draft_publish_and_verified_end(priced, encryption, settings, monkeypatch):
+    import json
+
+    settings.PUBLIC_BASE_URL = "https://resale.example.com"
+    listing, op = setup_direct(priced, Channel.REVERB, encryption, category="test-category",
+                               condition_code="test-condition", shipping_profile="1")
+    state = {"value": "", "creates": 0, "publishes": 0}
+    sku = listing.draft.snapshot["remote_sku"]
+
+    def handler(req):
+        path = req.url.path
+        assert req.url.host == "sandbox.reverb.com"
+        if path.endswith("/my/account"):
+            return response({"id": 999})
+        if path.endswith("/shop"):
+            return response({"id": 123, "slug": "test-music"})
+        if path.endswith("/my/listings"):
+            assert req.headers["Authorization"] == "Bearer provider-secret"
+            assert req.url.params["sku"] == sku
+            rows = [{"id": 88, "sku": sku}] if state["value"] else []
+            return response({"listings": rows})
+        if path.endswith("/categories/flat"):
+            return response({"categories": [{"uuid": "test-category"}]})
+        if path.endswith("/listing_conditions"):
+            return response({"conditions": [{"uuid": "test-condition"}]})
+        if path == "/api/listings":
+            payload = json.loads(req.content)
+            assert payload["publish"] is False and payload["sku"] == sku
+            state["creates"] += 1
+            state["value"] = "draft"
+            return response({"id": 88}, 201)
+        if req.method == "PUT":
+            payload = json.loads(req.content)
+            if payload.get("publish"):
+                state["publishes"] += 1
+                state["value"] = "live"
+            else:
+                assert payload == {"inventory": 0}
+                state["value"] = "ended"
+            return response()
+        row = {"id": 88, "sku": sku, "shop_id": 123, "state": {"slug": state["value"]},
+               "_links": {"web": {"href": "https://sandbox.reverb.com/item/88-cymbal"}}}
+        return response(row)
+
+    mocked_http(monkeypatch, handler)
+    run(op)
+    run(op, due=True)
+    listing.refresh_from_db()
+    assert listing.state == "active" and state["creates"] == state["publishes"] == 1
+    run(mark_sold(priced).operations.get())
+    listing.refresh_from_db()
+    assert listing.state == "ended"
+
+
+def test_etsy_uploads_image_before_activation_and_independently_reads_end(priced, encryption, monkeypatch):
+    listing, op = setup_direct(priced, Channel.ETSY, encryption, eligibility="vintage", who_made="someone_else",
+                               when_made="1980s", shipping_profile="50", processing_profile="123")
+    log = []
+    state = "draft"
+
+    def handler(req):
+        nonlocal state
+        path = req.url.path
+        log.append((req.method, path))
+        if path.endswith("/shops/123"):
+            return response({"shop_id": 123, "currency_code": "USD"})
+        if path.endswith("/shops/123/listings"):
+            assert b"when_made=1980s" in req.content and b"who_made=someone_else" in req.content
+            return response({"listing_id": 55}, 201)
+        if path.endswith("/images"):
+            assert b"image/jpeg" in req.content
+            return response({"listing_image_id": 100}, 201)
+        if req.method == "PATCH":
+            state = "inactive" if req.content == b"state=inactive" else "active"
+            return response({"listing_id": 55})
+        return response({"listing_id": 55, "shop_id": 123, "state": state, "url": "https://www.etsy.com/listing/55/cymbal"})
+
+    mocked_http(monkeypatch, handler)
+    run(op)
+    listing.refresh_from_db()
+    assert listing.state == "active"
+    writes = [method for method, _ in log if method != "GET"]
+    assert writes == ["POST", "POST", "PATCH"]
+    run(mark_sold(priced).operations.get())
+    listing.refresh_from_db()
+    assert listing.state == "ended"
+
+
+def test_inbox_parser_and_owner_bound_thread(owner_client, owner, encryption):
+    connection = connect(owner, Channel.EBAY, "sandbox", "seller-1", {"access_token": "provider-secret"}, [])
+    payload = b'<GetMyMessagesResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Messages><Message><MessageID>1</MessageID><Sender>member</Sender><Subject>RE: Cymbal</Subject><Text>&lt;b&gt;Still available?&lt;/b&gt;</Text><ReceiveDate>2025-01-02T00:00:00Z</ReceiveDate><Read>false</Read></Message></Messages></GetMyMessagesResponse>'
+    save_inbox(connection, rows(payload))
+    thread = connection.threads.get()
+    assert thread.subject == "Cymbal" and thread.unread
+    response = owner_client.get(reverse("thread", args=[thread.pk]))
+    assert b"Still available?" in response.content
+    with pytest.raises(ProviderError):
+        rows(b'<!DOCTYPE x [<!ENTITY expansion "x">]><x>&expansion;</x>')
+
+
+def test_positive_ebay_sold_quantity_freezes_and_enqueues_remaining(priced, encryption, settings, monkeypatch):
+    settings.PUBLIC_BASE_URL = "https://resale.example.com"
+    listing, published = setup_direct(priced, Channel.EBAY, encryption)
+    Listing.objects.create(item=priced, channel="facebook", state="active", remote_id="77")
+    handler, state = ebay_network(listing.draft, sold_quantity=1)
+    mocked_http(monkeypatch, handler)
+    run(published)
+    listing.refresh_from_db()
+    sale = Sale.objects.get(item=priced)
+    assert listing.state == ListingState.SOLD
+    assert sale.source == "poll" and sale.channel == Channel.EBAY
+    assert sale.operations.get().listing.channel == "facebook"
+    assert not any(path.endswith("/withdraw") for _, path in state["calls"])
+
+
+def test_expired_publish_lease_reconciles_without_replaying_a_write(priced, encryption, monkeypatch):
+    from datetime import timedelta
+
+    listing, operation = setup_direct(priced, Channel.EBAY, encryption)
+    listing.remote_id = "441"
+    listing.save(update_fields=["remote_id"])
+    operation.write_checkpoint = "ebay_publish"
+    operation.state = "running"
+    operation.lease_until = timezone.now() - timedelta(seconds=1)
+    operation.save()
+    handler, state = ebay_network(listing.draft)
+    state["status"] = "PUBLISHED"
+    mocked_http(monkeypatch, handler)
+    run(operation)
+    assert state["calls"] == [("GET", "/sell/inventory/v1/offer/441")]
+    assert operation.state == "verified"

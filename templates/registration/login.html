@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block title %}Sign in · Sell Hub{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <h1>Sign in</h1>
+  <form method="post" class="flow">{% csrf_token %}
+    {{ form.as_p }}
+    {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    <button class="primary">Sign in</button>
+  </form>
+</section>
+{% endblock %}
