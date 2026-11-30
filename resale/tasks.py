@@ -146,7 +146,7 @@ def item_task(op):
             latest = item.analyses.filter(revision=item.revision).order_by("-pk").first()
             if not latest or profile != profile_for(review_values(item, latest.proposal)):
                 return finish(op, OperationState.CANCELED, "The photo identification changed during this search.")
-        records, notes = result
+        records, notes, completed = result
         snapshot, _ = PriceSnapshot.objects.get_or_create(item=item, revision=current.revision)
         if snapshot.research_profile and snapshot.research_profile != profile:
             snapshot.comparables.exclude(provider="owner").delete()
@@ -163,7 +163,11 @@ def item_task(op):
         snapshot.research_notes = notes
         snapshot.research_profile = profile
         snapshot.save(update_fields=["research_notes", "research_profile", "updated_at"])
-        finish(op, OperationState.VERIFIED, "Price search complete. Review the linked listings.")
+        if not completed:
+            return finish(op, OperationState.FAILED, "No pricing source completed this search.")
+        message = ("Price search complete. Review the linked listings." if records
+                   else "Price search complete. No usable comparable prices were found.")
+        finish(op, OperationState.VERIFIED, message)
 
 
 def handle_error(op, error):

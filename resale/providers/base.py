@@ -15,11 +15,12 @@ class Observation:
 
 
 class ProviderError(Exception):
-    def __init__(self, message, *, retryable=False, status=None, codes=()):
+    def __init__(self, message, *, retryable=False, status=None, codes=(), parameter=None):
         super().__init__(message)
         self.retryable = retryable
         self.status = status
         self.codes = codes
+        self.parameter = parameter
 
 
 def request(method, url, *, raw=False, read_timeout=12, **kwargs):
@@ -30,13 +31,18 @@ def request(method, url, *, raw=False, read_timeout=12, **kwargs):
     status = response.status_code
     if not 200 <= status < 300:
         codes = ()
+        parameter = None
         try:
-            errors = response.json().get("errors", [])
+            body = response.json()
+            errors = body.get("errors", [])
             codes = tuple(str(row.get("errorId")) for row in errors if isinstance(row, dict))
+            error = body.get("error")
+            if isinstance(error, dict) and isinstance(error.get("param"), str):
+                parameter = error["param"]
         except (ValueError, AttributeError, TypeError):
             pass
         raise ProviderError(f"Marketplace returned HTTP {status}.", status=status, codes=codes,
-                            retryable=status in {408, 429} or status >= 500)
+                            retryable=status in {408, 429} or status >= 500, parameter=parameter)
     if raw:
         return response
     if not response.content:

@@ -1,5 +1,7 @@
+import json
 from decimal import Decimal
 
+import httpx
 import pytest
 from django.urls import reverse
 
@@ -49,7 +51,8 @@ def test_photo_job_opens_review_and_linked_range_carries_into_confirmation(owner
     def web_request(method, url, **kwargs):
         assert method == "POST" and url == "https://api.openai.com/v1/responses"
         payload = kwargs["json"]
-        assert payload["tools"][0]["type"] == "web_search"
+        assert payload["model"] == "gpt-4.1-mini" and payload["tools"] == [{"type": "web_search"}]
+        assert "ebay.com" in payload["instructions"]
         assert "WD10EZEX" in payload["input"]
         assert "owner" not in payload["input"]
         return web_result()
@@ -154,3 +157,33 @@ def test_confirming_same_identity_while_search_runs_keeps_one_job(owner_client, 
     assert item.approved_at and job.state == "verified"
     assert item.operations.count() == 1
     assert item.price_snapshots.get().revision == item.revision
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_price_search_distinguishes_no_matches_from_provider_rejection(
+        accepted, owner_client, owner, settings, monkeypatch):
+    settings.OPENAI_API_KEY = "web-search-test-key"
+    settings.OPENAI_MODEL = "gpt-4.1-mini"
+    item = Item.objects.create(owner=owner)
+    Analysis.objects.create(item=item, revision=item.revision, model="gpt-4.1-mini", proposal=hard_drive_proposal())
+    owner_client.post(reverse("research", args=[item.pk]))
+    job = item.operations.get()
+
+    def upstream(method, url, **kwargs):
+        payload = kwargs["json"]
+        assert url == "https://api.openai.com/v1/responses"
+        assert payload["tools"] == [{"type": "web_search"}]
+        if accepted:
+            return httpx.Response(200, json={"output": [{"type": "web_search_call", "status": "completed"}]})
+        return httpx.Response(400, json={"error": {"param": "tools", "message": "Private upstream details"}})
+
+    monkeypatch.setattr("resale.providers.base.httpx.request", upstream)
+    run_operation.apply(args=[str(job.pk)], throw=True)
+    job.refresh_from_db()
+    notes = json.dumps(item.price_snapshots.get().research_notes)
+    assert "Private upstream details" not in notes
+    if accepted:
+        assert job.state == "verified" and "No usable comparable prices" in notes
+    else:
+        assert job.state == "failed" and "rejected web search for the configured model" in notes
+        assert "No usable comparable prices" not in notes

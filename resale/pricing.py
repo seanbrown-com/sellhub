@@ -158,7 +158,7 @@ def collect(profile, config=None):
         providers.append(ReverbPricing())
     if settings.EBAY_ENABLE_BROWSE and settings.EBAY_ENV == "production":
         providers.append(EbayBrowsePricing())
-    records, notes = [], []
+    records, notes, completed = [], [], False
     for provider in providers:
         try:
             found = list(provider.search(query))
@@ -167,12 +167,14 @@ def collect(profile, config=None):
             continue
         notes.append(f"{provider.name}: {len(found)} listing candidates.")
         records.extend(found)
+        completed = True
     if config and has_api_key(config) and config.daily_limit > 0:
         try:
             found = comparable_web.search(query, profile["condition"], api_key=api_key_for(config), model=config.model)
         except ProviderError as error:
             notes.append(str(error))
         else:
+            completed = True
             existing = {listing_key(record["url"]) for record in records}
             web_count = 0
             for source_id, url, title, price, condition in found:
@@ -186,11 +188,11 @@ def collect(profile, config=None):
             notes.append(f"OpenAI Web Search: {web_count} linked asking-price candidates. Check the source for current prices.")
     elif not providers:
         notes.append("Add an OpenAI API key in Settings to search public listings, or add a comparable manually.")
-    if not records:
+    if completed and not records:
         notes.append("No usable comparable prices were found for this search.")
     for record in records:
         record["match_reason"] = match(record, facts, profile["condition"])
-    return records, notes
+    return records, notes, completed
 
 
 def listing_key(url):
