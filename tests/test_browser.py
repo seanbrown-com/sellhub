@@ -1,6 +1,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 from cryptography.fernet import Fernet
@@ -122,3 +123,61 @@ def test_phone_photo_to_assisted_and_mock_ebay_sale(live_server, owner, settings
         assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
         capture(page, "06-inventory")
         browser.close()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_photo_analysis_and_price_results_refresh_without_manual_reload(live_server, owner, settings, monkeypatch):
+    from resale.tasks import dispatch_due, local_dispatcher, notify_worker
+    from tests.test_photo_review import hard_drive_proposal, web_result
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    settings.OPENAI_API_KEY = "browser-vision-fixture"
+    settings.CELERY_TASK_ALWAYS_EAGER = True
+    photo_finished, search_finished = Event(), Event()
+
+    def identify(*args, **kwargs):
+        assert photo_finished.wait(timeout=15), "Photo analysis blocked navigation to its job page."
+        return hard_drive_proposal(), []
+
+    def search(*args, **kwargs):
+        assert search_finished.wait(timeout=15), "Price search blocked navigation to the review."
+        return web_result()
+
+    monkeypatch.setattr("resale.tasks.identify", identify)
+    monkeypatch.setattr("resale.providers.comparable_web.request", search)
+    monkeypatch.setattr("resale.views.notify_worker", notify_worker)
+    # Run the real local dispatch path without relying on the global Celery app's cached eager setting.
+    monkeypatch.setattr(dispatch_due, "delay", dispatch_due.apply)
+    monkeypatch.setattr(run_operation, "delay", lambda op_id: run_operation.apply(args=[op_id], throw=True))
+
+    try:
+        with playwright.sync_playwright() as tools:
+            engine = getattr(tools, os.getenv("SELLHUB_BROWSER", "chromium"))
+            browser = engine.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            page = browser.new_page(viewport={"width": 430, "height": 932}, is_mobile=True, has_touch=True)
+            page.set_default_timeout(12000)
+            page.goto(live_server.url + reverse("login"))
+            page.get_by_label("Username").fill(owner.username)
+            page.get_by_label("Password").fill("test-only-book-rose")
+            page.get_by_role("button", name="Sign in").click()
+            page.get_by_role("link", name="Add item", exact=True).click()
+            page.get_by_label("Choose photos").set_input_files(Path(__file__).parent / "fixtures" / "cymbal.jpg")
+            page.get_by_role("button", name="Create draft").click()
+            page.get_by_role("button", name="Analyze photos").click()
+            page.get_by_role("heading", name="Photo analysis").wait_for()
+            page.get_by_role("link", name="Check progress").wait_for()
+
+            photo_finished.set()
+            page.wait_for_url("**/items/*/#facts")
+            assert "WD10EZEX" in page.locator("#id_title").input_value()
+            page.get_by_text("Searching for comparable listings.", exact=False).wait_for()
+
+            search_finished.set()
+            page.get_by_text("Preliminary range from 2 listings.", exact=False).wait_for()
+            assert "$19.99–$27.50 USD" in page.locator("#pricing").inner_text()
+            assert page.locator("#id_cost").input_value() == ""
+            browser.close()
+    finally:
+        photo_finished.set()
+        search_finished.set()
+        local_dispatcher.submit(lambda: None).result(timeout=15)

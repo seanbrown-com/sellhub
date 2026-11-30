@@ -1,18 +1,25 @@
 import logging
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from time import sleep
 
 from celery import shared_task
 from django.conf import settings
-from django.db import transaction
+from django.db import OperationalError, connections, transaction
 from django.utils import timezone
 
 from .credentials import access_token
 from .inbox import retrieve, save_inbox
+from .inventory import review_values
 from .media import marketplace_photos
 from .models import Analysis, Channel, Comparable, Connection, Operation, OperationKind, OperationState, PriceSnapshot
 from .openai_config import api_key_for, configuration_for
-from .operations import Freeze, MAX_ATTEMPTS, Superseded, assert_lease, claim, due, finish, guard, locked, remember_id
-from .pricing import collect, update_evidence
+from .operations import (
+    Freeze, IN_PROGRESS, MAX_ATTEMPTS, Superseded, assert_lease, claim, due, enqueue, finish, guard,
+    locked, remember_id,
+)
+from .pricing import collect, has_photo_identity, profile_for, update_evidence
 from .providers.base import Observation, ProviderError
 from .providers.ebay import Ebay
 from .providers.etsy import Etsy
@@ -22,6 +29,7 @@ from .models import ListingState as LS
 
 logger = logging.getLogger(__name__)
 ADAPTERS = {Channel.EBAY: Ebay, Channel.REVERB: Reverb, Channel.ETSY: Etsy}
+local_dispatcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sellhub-dev-jobs")
 
 
 def pending(op, message, observation=None):
@@ -102,7 +110,10 @@ def listing_task(op):
 
 
 def item_task(op):
-    if op.item is None or op.item.revision != op.revision or op.item.frozen:
+    if op.item is None or op.item.frozen:
+        return finish(op, OperationState.CANCELED, "Item changed before this job started.")
+    if op.item.revision != op.revision and (op.kind != OperationKind.RESEARCH or not Operation.objects.filter(
+            pk=op.pk, revision=op.item.revision).exists()):
         return finish(op, OperationState.CANCELED, "Item changed before this job started.")
     if op.kind == OperationKind.ANALYZE:
         config = configuration_for(op.owner)
@@ -110,19 +121,35 @@ def item_task(op):
             return finish(op, OperationState.CANCELED, "OpenAI photo analysis is paused in Settings.")
         result = identify(list(op.item.photos.all()), api_key=api_key_for(config), model=config.model)
     else:
-        result = collect(op.item)
+        profile = op.payload.get("profile") or profile_for(review_values(op.item))
+        result = collect(profile, configuration_for(op.owner))
     with transaction.atomic():
         item, current = locked(op.pk)
         assert_lease(current, op)
-        if item is None or item.revision != op.revision or item.frozen:
+        if item is None or item.revision != current.revision or item.frozen:
             return finish(op, OperationState.CANCELED, "Item changed while this job was running.")
         if op.kind == OperationKind.ANALYZE:
             proposal, hashes = result
-            Analysis.objects.create(item=item, revision=op.revision, model=config.model,
-                                    photo_hashes=hashes, proposal=proposal)
+            analysis = Analysis.objects.create(item=item, revision=op.revision, model=config.model,
+                                               photo_hashes=hashes, proposal=proposal)
+            profile = profile_for(review_values(item, proposal))
+            existing = item.operations.filter(kind=OperationKind.RESEARCH, revision=item.revision,
+                                              state__in=IN_PROGRESS, payload__profile=profile)
+            if has_photo_identity(profile) and not existing.exists() and not item.price_snapshots.filter(
+                    revision=item.revision, research_profile=profile).exists():
+                enqueue(item.owner, OperationKind.RESEARCH, f"photo-prices:{analysis.pk}", item=item,
+                        payload={"profile": profile})
+                if settings.CELERY_TASK_ALWAYS_EAGER:
+                    notify_worker()
             return finish(op, OperationState.VERIFIED, "Photo observations ready for owner review.")
+        if not item.approved_at:
+            latest = item.analyses.filter(revision=item.revision).order_by("-pk").first()
+            if not latest or profile != profile_for(review_values(item, latest.proposal)):
+                return finish(op, OperationState.CANCELED, "The photo identification changed during this search.")
         records, notes = result
-        snapshot, _ = PriceSnapshot.objects.get_or_create(item=item, revision=op.revision)
+        snapshot, _ = PriceSnapshot.objects.get_or_create(item=item, revision=current.revision)
+        if snapshot.research_profile and snapshot.research_profile != profile:
+            snapshot.comparables.exclude(provider="owner").delete()
         for data in records:
             key = {field: data.pop(field) for field in ("provider", "source_id")}
             comparable, created = Comparable.objects.get_or_create(snapshot=snapshot, **key, defaults=data)
@@ -134,8 +161,9 @@ def item_task(op):
                 comparable.save()
         update_evidence(snapshot)
         snapshot.research_notes = notes
-        snapshot.save(update_fields=["research_notes", "updated_at"])
-        finish(op, OperationState.VERIFIED, "Research complete. Review each source before including it.")
+        snapshot.research_profile = profile
+        snapshot.save(update_fields=["research_notes", "research_profile", "updated_at"])
+        finish(op, OperationState.VERIFIED, "Price search complete. Review the linked listings.")
 
 
 def handle_error(op, error):
@@ -186,7 +214,8 @@ def run_operation(op_id):
 
 @shared_task
 def dispatch_due():
-    for op_id in Operation.objects.filter(due(timezone.now())).order_by("created_at").values_list("pk", flat=True)[:100]:
+    ready = list(Operation.objects.filter(due(timezone.now())).order_by("created_at").values_list("pk", flat=True)[:100])
+    for op_id in ready:
         run_operation.delay(str(op_id))
 
 
@@ -198,5 +227,25 @@ def notify_worker():
             logger.warning("Queue unavailable (%s). Scheduled dispatch will recover persisted jobs.",
                            type(error).__name__)
 
-    if settings.CELERY_TASK_ALWAYS_EAGER or not settings.DEBUG:
+    if settings.CELERY_TASK_ALWAYS_EAGER:
+        def dispatch_local():
+            # SQLite's shared-cache locks can be reported immediately while a request finishes reading.
+            try:
+                for delay in (0.10, 0.25, 0.50, None):
+                    try:
+                        dispatch_due.delay()
+                        return
+                    except OperationalError as error:
+                        code = getattr(error.__cause__, "sqlite_errorcode", 0) & 0xFF
+                        if delay is None or code not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                            raise
+                        connections.close_all()
+                        sleep(delay)
+            except Exception as error:
+                logger.warning("Local job dispatch failed (%s).", type(error).__name__)
+            finally:
+                connections.close_all()
+
+        transaction.on_commit(lambda: local_dispatcher.submit(dispatch_local))
+    elif not settings.DEBUG:
         transaction.on_commit(dispatch)

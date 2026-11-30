@@ -16,11 +16,11 @@ With Python 3.13 installed (`brew install python@3.13` if needed), run this from
 ./dev
 ```
 
-Create your local owner account when prompted, then open [Sell Hub on localhost](http://127.0.0.1:8000/). The script creates or reuses `.venv`, installs runtime dependencies, applies migrations, and starts Django with auto-reload. It uses SQLite and runs jobs in process. Your database and photos persist between runs.
+Create your local owner account when prompted, then open [Sell Hub on localhost](http://127.0.0.1:8000/). The script creates or reuses `.venv`, installs runtime dependencies, applies migrations, and starts Django with auto-reload. It uses SQLite and runs jobs in a background thread. Your database and photos persist between runs.
 
 - If port 8000 is busy, use `SELLHUB_DEV_PORT=8001 ./dev`.
 - For a Python installation outside your shell's path, use `SELLHUB_PYTHON=/path/to/python3.13 ./dev`.
-- To turn on photo analysis, open **Settings → OpenAI photo recognition** and save an API key, model, and analysis limit. The launcher creates the local Django secret used to encrypt saved keys.
+- To turn on photo analysis, open **Settings → OpenAI photo recognition** and save an API key, model, and analysis limit. The launcher creates the local Django secret used to encrypt saved keys. A recognizable model or part number can trigger a separate comparable-price search after photo analysis.
 
 Use [Docker Compose](docs/DEPLOYMENT.md) when you need PostgreSQL, Redis, worker retries, or the production deployment layout.
 

@@ -9,12 +9,34 @@ from django.db import transaction
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
+from .forms import FactsForm
 from .models import AuditEvent, ItemStatus, Listing, OperationKind, OperationState, Photo
+from .recognition import review_suggestions
 
 register_heif_opener()
 MAX_FILES = 8
 MAX_UPLOAD = 16 * 1024 * 1024
 MAX_PIXELS = 30_000_000
+
+
+def review_values(item, proposal=None):
+    values = {
+        "version": item.version, **{key: getattr(item, key) for key in FactsForm.item_fields}, **item.facts,
+        "tags": ", ".join(item.tags.values_list("name", flat=True)),
+    }
+    if not proposal or item.approved_at:
+        return values
+    mapping = {"manufacturer_part_number": "part_number", "item_kind": "category", "observed_condition": "condition"}
+    for key in ("brand", "model", "variant", "size", "color", "barcode", "material", *mapping):
+        field = mapping.get(key, key)
+        if proposal.get(key) and (not values.get(field) or (field == "category" and not item.facts)):
+            limit = getattr(FactsForm.base_fields[field], "max_length", None)
+            values[field] = proposal[key][:limit]
+    suggestions = review_suggestions(proposal)
+    for key in ("title", "condition_notes", "description", "tags", "accessories"):
+        if not values.get(key):
+            values[key] = suggestions[key]
+    return values
 
 
 def audit(item, action, *, actor=None, source="owner", **details):

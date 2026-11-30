@@ -54,6 +54,8 @@ DATABASES = {"default": {
     "ENGINE": "django.db.backends.sqlite3",
     "NAME": os.getenv("SQLITE_PATH", str(BASE_DIR / "db.sqlite3")),
 }}
+if os.getenv("CELERY_TASK_ALWAYS_EAGER") == "1":
+    DATABASES["default"]["OPTIONS"] = {"transaction_mode": "IMMEDIATE"}
 if os.getenv("POSTGRES_HOST"):
     DATABASES["default"] = {
         "ENGINE": "django.db.backends.postgresql",

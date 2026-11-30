@@ -27,6 +27,7 @@ urlpatterns = [
     path("items/<uuid:item_id>/analyze/", mutate(views.analyze), name="analyze"),
     path("items/<uuid:item_id>/confirm-details/", mutate(views.confirm_details), name="confirm_details"),
     path("items/<uuid:item_id>/comparables/research/", mutate(views.research), name="research"),
+    path("items/<uuid:item_id>/comparables/", read(views.pricing_panel), name="pricing_panel"),
     path("items/<uuid:item_id>/comparables/add/", mutate(views.add_comparable), name="add_comparable"),
     path("items/<uuid:item_id>/comparables/<int:comp_id>/review/", mutate(views.review_comparable), name="review_comparable"),
     path("items/<uuid:item_id>/price/", mutate(views.price), name="price"),

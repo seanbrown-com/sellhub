@@ -40,12 +40,16 @@ class FactsForm(forms.Form):
     barcode = forms.CharField(max_length=50, required=False, label="UPC or barcode")
     condition = forms.CharField(max_length=80)
     condition_notes = forms.CharField(widget=forms.Textarea(attrs={"rows": 3}), required=False, max_length=2000)
-    tested = forms.ChoiceField(choices=[("", "Unknown or not applicable"), ("working", "Tested and working"),
-                                      ("untested", "Untested"), ("faulty", "Tested, with faults")], required=False)
+    tested = forms.ChoiceField(
+        choices=[("", "Select a test status"), ("working", "Tested and working"), ("untested", "Untested"),
+                 ("faulty", "Tested, with faults"), ("unknown", "Unknown or not applicable")],
+        required=False, help_text="Confirm whether it was tested and what you found.",
+    )
     accessories = forms.CharField(max_length=400, required=False)
     description = forms.CharField(widget=forms.Textarea(attrs={"rows": 4}), required=False, max_length=10000)
     tags = forms.CharField(required=False, max_length=300)
-    cost = forms.DecimalField(min_value=0, max_digits=12, decimal_places=2, required=False)
+    cost = forms.DecimalField(min_value=0, max_digits=12, decimal_places=2, required=False,
+                              label="What you paid (USD)", help_text="Optional purchase cost for your records.")
     notes = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}), required=False, max_length=2000)
     confirmed = forms.BooleanField(label="I verified these facts and condition details")
 

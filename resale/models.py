@@ -167,6 +167,7 @@ class PriceSnapshot(models.Model):
     strategy = models.CharField(max_length=12, blank=True)
     evidence = models.JSONField(default=dict)
     research_notes = models.JSONField(default=list)
+    research_profile = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

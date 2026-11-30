@@ -22,9 +22,9 @@ class ProviderError(Exception):
         self.codes = codes
 
 
-def request(method, url, *, raw=False, **kwargs):
+def request(method, url, *, raw=False, read_timeout=12, **kwargs):
     try:
-        response = httpx.request(method, url, follow_redirects=False, timeout=httpx.Timeout(12, connect=5), **kwargs)
+        response = httpx.request(method, url, follow_redirects=False, timeout=httpx.Timeout(read_timeout, connect=5), **kwargs)
     except httpx.RequestError:
         raise ProviderError("Marketplace request timed out or could not connect.", retryable=True) from None
     status = response.status_code

@@ -6,7 +6,9 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.utils.dateparse import parse_datetime
 
-from .models import ComparableKind
+from .models import ComparableKind, ItemKind
+from .openai_config import api_key_for, has_api_key
+from .providers import comparable_web
 from .providers.base import ProviderError, public_link, request
 from .providers.ebay import api_host as ebay_host, app_token
 from .providers.reverb import api_host as reverb_host
@@ -83,42 +85,133 @@ class EbayBrowsePricing:
                 yield record
 
 
+IDENTITY_FIELDS = ("brand", "model", "part_number", "variant", "size")
+PRICE_LABELS = {ComparableKind.SALE: "Confirmed sales", ComparableKind.SOLD: "Displayed sold prices",
+                ComparableKind.ASK: "Active asking prices"}
+
+
+def profile_for(values):
+    facts = {key: values[key] for key in IDENTITY_FIELDS if values.get(key)}
+    return {"category": values.get("category") or ItemKind.OTHER, "condition": values.get("condition") or "",
+            "facts": facts, "title": values.get("title", "") if not (facts.get("model") or facts.get("part_number")) else ""}
+
+
+def has_photo_identity(profile):
+    facts = profile["facts"]
+    return bool(facts.get("part_number") or (facts.get("brand") and facts.get("model")))
+
+
 def normalize(text):
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
 
-def match(record, facts, condition):
-    title = normalize(record["title"])
-    expected = [normalize(facts.get(key, "")) for key in ("brand", "model", "part_number", "variant", "size")]
-    if record["currency"] != "USD":
+def contains(text, part):
+    return f" {normalize(part)} " in f" {normalize(text)} "
+
+
+def identity_match(title, currency, facts):
+    if currency != "USD":
         return "Currency differs from USD. No conversion applied."
-    if re.search(r"\b(lot|bundle|broken|parts only|for parts|not working)\b", title):
-        return "Possible lot, bundle or nonworking item."
-    if not all(expected[:2]) or any(val and f" {val} " not in f" {title} " for val in expected):
-        return "Exact identity or variant could not be established from the source."
-    if normalize(record["condition"]) != normalize(condition):
-        return "Condition differs or could not be matched."
-    return "Title and condition match. Review quantity, variant and accessories against the source."
+    if re.search(r"\b(lot|bundle|broken|parts only|for parts|not working|untested)\b", normalize(title)):
+        return "Possible lot, bundle, or item without verified working condition."
+    identifiers = [facts.get(key) for key in ("model", "part_number") if facts.get(key)]
+    if not identifiers or not any(contains(title, value) for value in identifiers):
+        return "Exact model or part number could not be matched."
+    # For complex variant strings, require visible capacity if a capacity is known.
+    variant = facts.get("variant", "")
+    capacity = storage_capacities(variant)
+    recorded_capacity = {value.replace(" ", "") for value in capacity}
+    title_capacity = {value.replace(" ", "") for value in storage_capacities(title)}
+    if not recorded_capacity.issubset(title_capacity):
+        return "Storage capacity could not be matched."
+    if not capacity and variant and not contains(title, variant):
+        return "Exact variant could not be matched."
+    if facts.get("size") and not contains(title, facts["size"]):
+        return "Exact size could not be matched."
+    return ""
 
 
-def collect(item):
-    criteria = [item.facts.get(key, "") for key in ("brand", "model", "part_number", "variant", "size")]
-    query = " ".join(dict.fromkeys(part for part in criteria if part)) or item.title
-    providers = [EbayBrowsePricing()]
-    if item.category == "music_gear":
-        providers.insert(0, ReverbPricing())
-    records, notes = [], ["eBay sold transactions require separate approved data access."]
+def storage_capacities(text):
+    return re.findall(r"\b\d+(?:\.\d+)?\s*(?:tb|gb|mb)\b(?!\s*/\s*s\b)", text.lower())
+
+
+def match(record, facts, condition):
+    reason = identity_match(record["title"], record["currency"], facts)
+    if reason:
+        return reason
+    if not condition or normalize(record["condition"]) != normalize(condition):
+        return "Model matches. Compare condition and what's included before using this price."
+    return "Model and condition match. Review quantity and what's included."
+
+
+def collect(profile, config=None):
+    facts = profile["facts"]
+    model, part_number = facts.get("model", ""), facts.get("part_number", "")
+    variant = facts.get("variant", "")
+    criteria = [facts.get("brand", ""), model]
+    if part_number and (not model or not contains(part_number, model)):
+        criteria.append(part_number)
+    criteria.extend([" ".join(storage_capacities(variant)) or variant, facts.get("size", "")])
+    query = " ".join(dict.fromkeys(part for part in criteria if part)) or profile["title"]
+    providers = []
+    if profile["category"] == ItemKind.GEAR:
+        providers.append(ReverbPricing())
+    if settings.EBAY_ENABLE_BROWSE and settings.EBAY_ENV == "production":
+        providers.append(EbayBrowsePricing())
+    records, notes = [], []
     for provider in providers:
         try:
             found = list(provider.search(query))
         except ProviderError as error:
             notes.append(f"{provider.name}: {error}")
             continue
-        notes.append(f"{provider.name}: retrieved {len(found)} candidates. Owner review is required.")
-        for record in found:
-            record["match_reason"] = match(record, item.facts, item.condition)
-            records.append(record)
+        notes.append(f"{provider.name}: {len(found)} listing candidates.")
+        records.extend(found)
+    if config and has_api_key(config) and config.daily_limit > 0:
+        try:
+            found = comparable_web.search(query, profile["condition"], api_key=api_key_for(config), model=config.model)
+        except ProviderError as error:
+            notes.append(str(error))
+        else:
+            existing = {listing_key(record["url"]) for record in records}
+            web_count = 0
+            for source_id, url, title, price, condition in found:
+                if listing_key(url) in existing:
+                    continue
+                record = as_record("OpenAI Web Search", source_id, url, title, price, "USD",
+                                   ComparableKind.ASK, condition=condition)
+                if record:
+                    records.append(record)
+                    web_count += 1
+            notes.append(f"OpenAI Web Search: {web_count} linked asking-price candidates. Check the source for current prices.")
+    elif not providers:
+        notes.append("Add an OpenAI API key in Settings to search public listings, or add a comparable manually.")
+    if not records:
+        notes.append("No usable comparable prices were found for this search.")
+    for record in records:
+        record["match_reason"] = match(record, facts, profile["condition"])
     return records, notes
+
+
+def listing_key(url):
+    source = comparable_web.listing_source(url)
+    if source:
+        return source[0]
+    parsed = urlsplit(url)
+    return (parsed.hostname or "").removeprefix("www."), parsed.path.rstrip("/")
+
+
+def provisional_ranges(snapshot):
+    if not snapshot or not snapshot.research_profile:
+        return []
+    groups = {kind: {} for kind in PRICE_LABELS}
+    facts = snapshot.research_profile["facts"]
+    candidates = snapshot.comparables.exclude(reviewed=True, included=False).order_by("pk")
+    for comp in candidates:
+        if comp.kind in groups and comp.provider != "owner" and not identity_match(comp.title, comp.currency, facts):
+            groups[comp.kind].setdefault(listing_key(comp.url), comp.amount)
+    return [{"label": PRICE_LABELS[kind], "count": len(prices), "low": min(prices.values()), "high": max(prices.values())}
+            for kind, prices in groups.items() if len(prices) >= 2]
 
 
 def update_evidence(snapshot):
@@ -129,8 +222,7 @@ def update_evidence(snapshot):
     seen = set()
     groups = {kind: [] for kind in ComparableKind.values}
     for comp in sorted(qs, key=lambda comp: order[comp.kind]):
-        parsed = urlsplit(comp.url)
-        key = (parsed.hostname.removeprefix("www.") if parsed.hostname else "", parsed.path.rstrip("/"))
+        key = listing_key(comp.url)
         if key in seen:
             continue
         seen.add(key)

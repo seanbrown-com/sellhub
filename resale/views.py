@@ -26,15 +26,16 @@ from . import credentials, openai_config
 from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
 from .drafts import DraftForm, eligibility, make_drafts, master
 from .forms import AssistedForm, ComparableForm, FactsForm, OpenAIConfigForm, PhotoMetaForm, PriceForm, SaleForm
-from .inventory import audit, check_edit, delete_photo_file, invalidate, store_photos
+from .inventory import audit, check_edit, delete_photo_file, invalidate, review_values, store_photos
 from .media import DELIVERY_AGE, SALT
 from .models import (
     Channel, Comparable, ComparableKind, Connection, Item, ItemKind, ItemRevision, ItemStatus, Listing, ListingDraft, ListingState,
     LoginWindow, Operation, OperationKind, OperationState, Photo, PriceSnapshot, Sale, Tag, Thread,
 )
 from .operations import IN_PROGRESS, approve_publish, confirm_ended, end_job, enqueue, mark_sold, refresh_item, register_assisted
-from .pricing import update_evidence
+from .pricing import has_photo_identity, profile_for, provisional_ranges, update_evidence
 from .providers.base import ProviderError
+from .recognition import review_suggestions
 from .tasks import notify_worker
 
 
@@ -147,19 +148,23 @@ def current_analysis(item):
     return item.analyses.filter(revision=item.revision).order_by("-pk").first()
 
 
-def initial_facts(item, analysis):
-    initial = {"version": item.version, **{key: getattr(item, key) for key in FactsForm.item_fields}, **item.facts,
-               "tags": ", ".join(item.tags.values_list("name", flat=True))}
-    if analysis and not item.approved_at:
-        proposal = analysis.proposal
-        mapping = {"product_name": "title", "manufacturer_part_number": "part_number", "item_kind": "category",
-                   "observed_condition": "condition"}
-        for key in ("brand", "model", "variant", "size", "color", "barcode", "material", *mapping):
-            target = mapping.get(key, key)
-            if proposal.get(key) and (not initial.get(target) or (target == "category" and not item.facts)):
-                limit = FactsForm.base_fields[target].max_length if target != "category" else 80
-                initial[target] = proposal[key][:limit]
-    return initial
+def pricing_context(item, analysis):
+    profile = profile_for(review_values(item, analysis.proposal if analysis else None))
+    snapshot = item.price_snapshots.filter(revision=item.revision).first()
+    if snapshot and snapshot.research_profile and snapshot.research_profile != profile:
+        snapshot = None
+    research = item.operations.filter(kind=OperationKind.RESEARCH, revision=item.revision).order_by("-created_at").first()
+    buckets = [(kind, label, snapshot.comparables.filter(kind=kind).order_by("-retrieved_at"),
+                snapshot.evidence.get(kind)) for kind, label in ComparableKind.choices] if snapshot else []
+    return {
+        "item": item, "pricing_visible": bool(item.approved_at or analysis),
+        "can_research": bool(item.approved_at or (analysis and has_photo_identity(profile))),
+        "research_job": research, "research_working": bool(research and research.state in IN_PROGRESS),
+        "snapshot": snapshot, "buckets": buckets, "provisional_ranges": provisional_ranges(snapshot),
+        "price_form": PriceForm(initial={"revision": item.revision, "ask": item.ask, "floor": item.floor,
+            "strategy": snapshot.strategy if snapshot and snapshot.strategy else "manual"}),
+        "comp_form": ComparableForm(),
+    }
 
 
 def detail(request, item_id):
@@ -168,7 +173,6 @@ def detail(request, item_id):
     if item.approved_at and not analysis:
         approved = item.approved_revisions.filter(revision=item.revision).select_related("analysis").first()
         analysis = approved.analysis if approved else None
-    snapshot = item.price_snapshots.filter(revision=item.revision).first()
     connections = {row.channel: row for row in Connection.objects.filter(owner=request.user, enabled=True)
                    if row.encrypted_credentials and row.environment == publish_environment(row.channel)}
     cards, available = [], []
@@ -195,16 +199,15 @@ def detail(request, item_id):
         cards.append(card)
     assisted = AssistedForm(initial={"price": item.ask})
     assisted.fields["channel"].choices = available
-    buckets = [(kind, label, snapshot.comparables.filter(kind=kind).order_by("-retrieved_at"),
-                snapshot.evidence.get(kind)) for kind, label in ComparableKind.choices] if snapshot else []
     ai_config = openai_config.configuration_for(request.user)
+    proposal = analysis.proposal if analysis else None
     return render(request, "resale/detail.html", {
-        "item": item, "analysis": analysis, "facts_form": FactsForm(initial=initial_facts(item, analysis)),
-        "photo_form": PhotoMetaForm(), "price_form": PriceForm(initial={"revision": item.revision,
-            "ask": item.ask, "floor": item.floor, "strategy": snapshot.strategy if snapshot and snapshot.strategy else "manual"}),
-        "comp_form": ComparableForm(), "sale_form": SaleForm(), "assisted_form": assisted,
-        "cards": cards, "snapshot": snapshot, "buckets": buckets, "master": master(item) if item.approved_at else "",
+        "analysis": analysis, "facts_form": FactsForm(initial=review_values(item, proposal)),
+        "unknown_labels": review_suggestions(proposal)["unknown_labels"] if proposal else [],
+        "photo_form": PhotoMetaForm(), "sale_form": SaleForm(), "assisted_form": assisted,
+        "cards": cards, "master": master(item) if item.approved_at else "",
         "ai_enabled": openai_config.has_api_key(ai_config) and ai_config.daily_limit > 0,
+        **pricing_context(item, analysis),
         **progress_context(item),
     })
 
@@ -280,6 +283,8 @@ def confirm_details(request, item):
     if not analysis and item.approved_at:
         prior = item.approved_revisions.filter(revision=item.revision).first()
         analysis = prior.analysis if prior else None
+    previous_revision = item.revision
+    previous_snapshot = item.price_snapshots.filter(revision=previous_revision).first() if not item.approved_at else None
     previous = {key: getattr(item, key) for key in FactsForm.item_fields}
     facts = {key: data[key] for key in FactsForm.fact_fields if data[key]}
     for key in FactsForm.item_fields:
@@ -300,6 +305,16 @@ def confirm_details(request, item):
             "condition_notes": item.condition_notes, "description": item.description, "attributes": item.facts,
             "photo_ids": list(item.photos.values_list("pk", flat=True)),
         })
+        if analysis:
+            profile = profile_for({**data, **facts})
+            carried = item.operations.filter(kind=OperationKind.RESEARCH, revision=previous_revision,
+                                             state__in=IN_PROGRESS, payload__profile=profile).update(revision=item.revision)
+            if previous_snapshot and previous_snapshot.research_profile == profile:
+                previous_snapshot.revision = item.revision
+                previous_snapshot.save(update_fields=["revision"])
+            elif not carried and has_photo_identity(profile):
+                enqueue(item.owner, OperationKind.RESEARCH, f"confirmed-prices:{item.pk}:{item.revision}",
+                        item=item, payload={"profile": profile})
     audit(item, "Item facts confirmed", actor=request.user, revision=item.revision)
 
 
@@ -314,27 +329,33 @@ def analyze(request, item):
         raise ValidationError("Add an OpenAI API key in Settings to analyze photos.")
     if config.daily_limit <= 0:
         raise ValidationError("OpenAI photo analysis is paused in Settings.")
-    if item.operations.filter(kind=OperationKind.ANALYZE, state__in=IN_PROGRESS).exists():
-        return
+    existing = item.operations.filter(kind=OperationKind.ANALYZE, revision=item.revision,
+                                      state__in=IN_PROGRESS).order_by("-created_at").first()
+    if existing:
+        return redirect("job", operation_id=existing.pk)
     count = Operation.objects.filter(owner=item.owner, kind=OperationKind.ANALYZE,
                                      created_at__gte=timezone.now() - timedelta(days=1)).count()
     if count >= config.daily_limit:
         raise ValidationError("The 24-hour photo analysis limit has been reached.")
     op = enqueue(item.owner, OperationKind.ANALYZE, f"analyze:{item.pk}:{count}:{timezone.now().timestamp()}", item=item)
-    messages.info(request, "Photo analysis queued. Its observations will appear here when ready.")
     return redirect("job", operation_id=op.pk)
 
 
 @item_action
 def research(request, item):
     check_edit(item)
-    if not item.approved_at:
-        raise ValidationError("Confirm item details first.")
-    if item.operations.filter(kind=OperationKind.RESEARCH, state__in=IN_PROGRESS).exists():
-        return
-    if item.operations.filter(kind=OperationKind.RESEARCH, created_at__gte=timezone.now() - timedelta(minutes=1)).exists():
+    analysis = current_analysis(item)
+    profile = profile_for(review_values(item, analysis.proposal if analysis else None))
+    if not item.approved_at and (not analysis or not has_photo_identity(profile)):
+        raise ValidationError("Confirm the model or part number before searching for prices.")
+    research_jobs = item.operations.filter(kind=OperationKind.RESEARCH, revision=item.revision)
+    existing = research_jobs.filter(state__in=IN_PROGRESS).order_by("-created_at").first()
+    if existing:
+        return redirect("job", operation_id=existing.pk)
+    if research_jobs.filter(created_at__gte=timezone.now() - timedelta(minutes=1)).exists():
         raise ValidationError("Wait a minute before requesting research again.")
-    op = enqueue(item.owner, OperationKind.RESEARCH, f"research:{item.pk}:{timezone.now().timestamp()}", item=item)
+    op = enqueue(item.owner, OperationKind.RESEARCH, f"research:{item.pk}:{timezone.now().timestamp()}",
+                 item=item, payload={"profile": profile})
     return redirect("job", operation_id=op.pk)
 
 
@@ -512,8 +533,21 @@ def sale_progress(request, sale_id):
 
 def job(request, operation_id):
     operation = get_object_or_404(Operation, pk=operation_id, owner=request.user)
+    if operation.item_id and operation.state == OperationState.VERIFIED:
+        anchors = {OperationKind.ANALYZE: "facts", OperationKind.RESEARCH: "pricing"}
+        anchor = anchors.get(operation.kind)
+        if anchor:
+            target = reverse("detail", args=[operation.item_id]) + "#" + anchor
+            if request.headers.get("HX-Request"):
+                return HttpResponse(headers={"HX-Redirect": target})
+            return redirect(target)
     return render(request, "resale/job_status.html" if request.headers.get("HX-Request") else "resale/job.html",
                   {"op": operation, "working": operation.state in IN_PROGRESS})
+
+
+def pricing_panel(request, item_id):
+    item = owned(request, item_id)
+    return render(request, "resale/pricing.html", pricing_context(item, current_analysis(item)))
 
 
 def activity(request, item_id):
