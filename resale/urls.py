@@ -45,6 +45,7 @@ urlpatterns = [
     path("sales/<uuid:sale_id>/", read(views.sale_progress), name="sale_progress"),
     path("jobs/<uuid:operation_id>/", read(views.job), name="job"),
     path("connections/", read(views.connections), name="connections"),
+    path("connections/openai/", mutate(views.save_openai), name="save_openai"),
     path("connections/<int:connection_id>/", mutate(views.connection_action), name="connection_action"),
     path("connections/reverb/", mutate(views.reverb_connect), name="reverb_connect"),
     path("oauth/<str:channel>/start/", mutate(views.oauth_start), name="oauth_start"),

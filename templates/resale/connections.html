@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}Settings · Sell Hub{% endblock %}
 {% block content %}
-<div class="page-title"><div><h1>Settings</h1><p class="muted">Manage US seller accounts and defaults for new previews.</p></div></div>
+<div class="page-title"><div><h1>Settings</h1><p class="muted">Manage photo recognition, seller accounts, and listing defaults.</p></div></div>
 <div class="settings-grid">
   <section class="panel"><h2>eBay US</h2><p class="muted">{{ ebay_env|capfirst }} · Seller OAuth</p>
     {% if ebay_ready %}<form method="post" action="{% url 'oauth_start' 'ebay' %}">{% csrf_token %}<button>Connect eBay</button></form>{% else %}<p>Configure the eBay app, application secret and RuName on the server to connect.</p>{% endif %}
@@ -12,8 +12,20 @@
   <section class="panel"><h2>Reverb</h2><p class="muted">{{ reverb_env|capfirst }} · Personal access token</p>
     <form method="post" action="{% url 'reverb_connect' %}" class="flow">{% csrf_token %}{{ reverb_form.as_p }}<div><button>Verify and connect shop</button></div></form>
   </section>
-  <section class="panel"><h2>Photo recognition</h2>
-    {% if ai_enabled %}<p>OpenAI · {{ ai_model }} · Up to {{ ai_limit }} analyses per account per 24 hours</p>{% else %}<p>Unavailable. Configure the OpenAI API key, model and analysis limit on the server.</p>{% endif %}
+  <section class="panel" id="openai"><h2>OpenAI photo recognition</h2>
+    {% if openai_environment_key %}<p>Using the server key. Save settings to store it for this account.</p>
+    {% elif openai_key_saved %}<p>API key saved.</p>
+    {% else %}<p>Add an API key to enable photo analysis.</p>{% endif %}
+    {% if openai_paused %}<p>Photo analysis is paused.</p>{% endif %}
+    <form method="post" action="{% url 'save_openai' %}" class="flow">
+      {% csrf_token %}{{ openai_form.as_p }}
+      <div><button class="primary">Save OpenAI settings</button></div>
+    </form>
+    {% if openai_key_saved %}
+    <form method="post" action="{% url 'save_openai' %}">
+      {% csrf_token %}<button name="action" value="remove">Remove API key</button>
+    </form>
+    {% endif %}
   </section>
 </div>
 {% if connections %}<section class="panel"><h2>Seller accounts</h2>

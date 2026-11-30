@@ -42,7 +42,7 @@
   </form>
   {% if item.photos.count %}
     {% if ai_enabled %}<form method="post" action="{% url 'analyze' item.pk %}">{% csrf_token %}<button>Analyze photos</button></form>
-    {% else %}<p class="muted">Photo recognition is available after configuring OpenAI in Settings.</p>{% endif %}
+    {% else %}<p class="muted">Enable photo recognition in <a href="{% url 'connections' %}#openai">Settings</a>.</p>{% endif %}
   {% endif %}
   {% endif %}
 </section>

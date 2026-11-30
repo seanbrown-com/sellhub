@@ -37,6 +37,25 @@ fi
 unset POSTGRES_HOST DJANGO_SETTINGS_MODULE
 export DJANGO_PRODUCTION=0 DJANGO_DEBUG=1 CELERY_TASK_ALWAYS_EAGER=1
 export DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+if [ -z "${DJANGO_SECRET_KEY:-}" ]; then
+    DJANGO_SECRET_KEY=$("$python" -c '
+from contextlib import suppress
+from pathlib import Path
+from secrets import token_urlsafe
+from tempfile import TemporaryDirectory
+
+key_file = Path(".sellhub-dev-secret")
+if not key_file.exists():
+    with TemporaryDirectory(prefix=".sellhub-dev-secret-", dir=".") as directory:
+        candidate = Path(directory) / "secret"
+        candidate.write_text(token_urlsafe(64))
+        candidate.chmod(0o600)
+        with suppress(FileExistsError):
+            key_file.hardlink_to(candidate)
+print(key_file.read_text().strip())
+')
+    export DJANGO_SECRET_KEY
+fi
 "$python" manage.py migrate --noinput
 
 has_owner=$("$python" manage.py shell --verbosity 0 -c '

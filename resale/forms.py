@@ -5,6 +5,22 @@ from django import forms
 from .models import Channel, ComparableKind, ItemKind, Photo
 
 
+class OpenAIConfigForm(forms.Form):
+    api_key = forms.RegexField(
+        r"^[\x21-\x7e]+\Z", max_length=512, required=False, label="API key",
+        widget=forms.PasswordInput(attrs={"autocomplete": "new-password", "spellcheck": "false"}),
+        help_text="Leave blank to keep the current key.",
+    )
+    model = forms.RegexField(
+        r"^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z", max_length=80, label="Model ID",
+        help_text="Use a model that supports images and structured outputs.",
+    )
+    daily_limit = forms.IntegerField(
+        min_value=0, max_value=2147483647, label="Analyses per 24 hours",
+        help_text="Set to 0 to pause photo analysis.",
+    )
+
+
 def usd(required=True):
     return forms.DecimalField(min_value=Decimal("0.01"), max_digits=12, decimal_places=2, required=required)
 

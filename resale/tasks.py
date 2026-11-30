@@ -10,6 +10,7 @@ from .credentials import access_token
 from .inbox import retrieve, save_inbox
 from .media import marketplace_photos
 from .models import Analysis, Channel, Comparable, Connection, Operation, OperationKind, OperationState, PriceSnapshot
+from .openai_config import api_key_for, configuration_for
 from .operations import Freeze, MAX_ATTEMPTS, Superseded, assert_lease, claim, due, finish, guard, locked, remember_id
 from .pricing import collect, update_evidence
 from .providers.base import Observation, ProviderError
@@ -104,7 +105,10 @@ def item_task(op):
     if op.item is None or op.item.revision != op.revision or op.item.frozen:
         return finish(op, OperationState.CANCELED, "Item changed before this job started.")
     if op.kind == OperationKind.ANALYZE:
-        result = identify(list(op.item.photos.all()))
+        config = configuration_for(op.owner)
+        if config.daily_limit <= 0:
+            return finish(op, OperationState.CANCELED, "OpenAI photo analysis is paused in Settings.")
+        result = identify(list(op.item.photos.all()), api_key=api_key_for(config), model=config.model)
     else:
         result = collect(op.item)
     with transaction.atomic():
@@ -114,7 +118,7 @@ def item_task(op):
             return finish(op, OperationState.CANCELED, "Item changed while this job was running.")
         if op.kind == OperationKind.ANALYZE:
             proposal, hashes = result
-            Analysis.objects.create(item=item, revision=op.revision, model=settings.OPENAI_MODEL,
+            Analysis.objects.create(item=item, revision=op.revision, model=config.model,
                                     photo_hashes=hashes, proposal=proposal)
             return finish(op, OperationState.VERIFIED, "Photo observations ready for owner review.")
         records, notes = result

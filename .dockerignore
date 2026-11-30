@@ -9,3 +9,4 @@ backups
 **/__pycache__
 .pytest_cache
 docs/screenshots
+.sellhub-dev-secret*

@@ -20,7 +20,7 @@ Create your local owner account when prompted, then open [Sell Hub on localhost]
 
 - If port 8000 is busy, use `SELLHUB_DEV_PORT=8001 ./dev`.
 - For a Python installation outside your shell's path, use `SELLHUB_PYTHON=/path/to/python3.13 ./dev`.
-- Pass optional integration settings, such as `OPENAI_API_KEY`, through your shell environment. The [marketplace setup guide](docs/MARKETPLACES.md) covers credentials and HTTPS prerequisites.
+- To turn on photo analysis, open **Settings → OpenAI photo recognition** and save an API key, model, and analysis limit. The launcher creates the local Django secret used to encrypt saved keys.
 
 Use [Docker Compose](docs/DEPLOYMENT.md) when you need PostgreSQL, Redis, worker retries, or the production deployment layout.
 

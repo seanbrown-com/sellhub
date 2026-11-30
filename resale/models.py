@@ -347,3 +347,10 @@ class ItemRevision(models.Model):
     class Meta:
         ordering = ["-revision"]
         constraints = [models.UniqueConstraint(fields=["item", "revision"], name="unique_owner_fact_revision")]
+
+
+class OpenAIConfig(models.Model):
+    owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    model = models.CharField(max_length=80)
+    daily_limit = models.PositiveIntegerField()
+    encrypted_api_key = models.TextField(blank=True)

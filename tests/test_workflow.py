@@ -113,7 +113,7 @@ def test_ai_keeps_low_confidence_model_unknown_and_never_auto_approves(owner_cli
                                       {"field": "model", "photo_id": photo.pk, "observation": "blurred", "confidence": .33},
                                       {"field": "variant", "photo_id": 999, "observation": "missing", "confidence": 1}]},
                         {photo.pk})
-    monkeypatch.setattr("resale.tasks.identify", lambda photos: (proposal, [photo.digest]))
+    monkeypatch.setattr("resale.tasks.identify", lambda photos, **kwargs: (proposal, [photo.digest]))
     owner_client.post(reverse("analyze", args=[item.pk]))
     run_operation.apply(args=[str(Operation.objects.get().pk)])
     item.refresh_from_db()

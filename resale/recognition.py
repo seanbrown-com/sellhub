@@ -2,7 +2,7 @@ import base64
 import json
 from math import isfinite
 
-from django.conf import settings
+from django.views.decorators.debug import sensitive_variables
 
 from .models import ItemKind
 from .providers.base import ProviderError, request
@@ -69,9 +69,8 @@ def sanitize(proposal, photo_ids):
     return clean
 
 
-def identify(photos):
-    if not settings.OPENAI_API_KEY:
-        raise ProviderError("OpenAI is not configured. Enter confirmed details manually.")
+@sensitive_variables("api_key")
+def identify(photos, *, api_key, model):
     content = []
     hashes = []
     ids = set()
@@ -86,12 +85,17 @@ def identify(photos):
         ids.add(photo.pk)
     if not ids:
         raise ProviderError("Upload at least one photo before requesting recognition.")
-    result = request("POST", "https://api.openai.com/v1/chat/completions",
-                     headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                     json={"model": settings.OPENAI_MODEL, "max_completion_tokens": 2500, "store": False,
-                           "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": content}],
-                           "response_format": {"type": "json_schema", "json_schema": {
-                               "name": "item_identity", "strict": True, "schema": SCHEMA}}})
+    try:
+        result = request("POST", "https://api.openai.com/v1/chat/completions",
+                         headers={"Authorization": f"Bearer {api_key}"},
+                         json={"model": model, "max_completion_tokens": 2500, "store": False,
+                               "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": content}],
+                               "response_format": {"type": "json_schema", "json_schema": {
+                                   "name": "item_identity", "strict": True, "schema": SCHEMA}}})
+    except ProviderError as error:
+        if error.status in {401, 403, 404}:
+            raise ProviderError("OpenAI could not use the saved key or model. Check both in Settings.") from None
+        raise
     try:
         proposal = json.loads(result["choices"][0]["message"]["content"])
         return sanitize(proposal, ids), hashes

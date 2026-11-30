@@ -11,7 +11,8 @@ if PRODUCTION and DEBUG:
     raise ImproperlyConfigured("Disable DJANGO_DEBUG in production.")
 if PRODUCTION and len(SECRET_KEY) < 50:
     raise ImproperlyConfigured("Set DJANGO_SECRET_KEY to at least 50 random characters.")
-SECRET_KEY = SECRET_KEY or "django-insecure-local-development-only"
+INSECURE_LOCAL_SECRET_KEY = "django-insecure-local-development-only"
+SECRET_KEY = SECRET_KEY or INSECURE_LOCAL_SECRET_KEY
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 CSRF_TRUSTED_ORIGINS = os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "").split()
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if PRODUCTION else None

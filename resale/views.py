@@ -16,14 +16,16 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_POST
 
-from . import credentials
+from . import credentials, openai_config
 from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
 from .drafts import DraftForm, eligibility, make_drafts, master
-from .forms import AssistedForm, ComparableForm, FactsForm, PhotoMetaForm, PriceForm, SaleForm
+from .forms import AssistedForm, ComparableForm, FactsForm, OpenAIConfigForm, PhotoMetaForm, PriceForm, SaleForm
 from .inventory import audit, check_edit, delete_photo_file, invalidate, store_photos
 from .media import DELIVERY_AGE, SALT
 from .models import (
@@ -195,13 +197,15 @@ def detail(request, item_id):
     assisted.fields["channel"].choices = available
     buckets = [(kind, label, snapshot.comparables.filter(kind=kind).order_by("-retrieved_at"),
                 snapshot.evidence.get(kind)) for kind, label in ComparableKind.choices] if snapshot else []
+    ai_config = openai_config.configuration_for(request.user)
     return render(request, "resale/detail.html", {
         "item": item, "analysis": analysis, "facts_form": FactsForm(initial=initial_facts(item, analysis)),
         "photo_form": PhotoMetaForm(), "price_form": PriceForm(initial={"revision": item.revision,
             "ask": item.ask, "floor": item.floor, "strategy": snapshot.strategy if snapshot and snapshot.strategy else "manual"}),
         "comp_form": ComparableForm(), "sale_form": SaleForm(), "assisted_form": assisted,
         "cards": cards, "snapshot": snapshot, "buckets": buckets, "master": master(item) if item.approved_at else "",
-        "ai_enabled": bool(settings.OPENAI_API_KEY), **progress_context(item),
+        "ai_enabled": openai_config.has_api_key(ai_config) and ai_config.daily_limit > 0,
+        **progress_context(item),
     })
 
 
@@ -302,14 +306,19 @@ def confirm_details(request, item):
 @item_action
 def analyze(request, item):
     check_edit(item)
-    if not settings.OPENAI_API_KEY or not item.photos.exists():
-        raise ValidationError("Configure OpenAI and add a photo, or enter details manually.")
+    if not item.photos.exists():
+        raise ValidationError("Add a photo to start analysis.")
     type(item.owner).objects.select_for_update().get(pk=item.owner_id)
+    config = openai_config.configuration_for(item.owner)
+    if not openai_config.has_api_key(config):
+        raise ValidationError("Add an OpenAI API key in Settings to analyze photos.")
+    if config.daily_limit <= 0:
+        raise ValidationError("OpenAI photo analysis is paused in Settings.")
     if item.operations.filter(kind=OperationKind.ANALYZE, state__in=IN_PROGRESS).exists():
         return
     count = Operation.objects.filter(owner=item.owner, kind=OperationKind.ANALYZE,
                                      created_at__gte=timezone.now() - timedelta(days=1)).count()
-    if count >= settings.AI_DAILY_ANALYSES:
+    if count >= config.daily_limit:
         raise ValidationError("The 24-hour photo analysis limit has been reached.")
     op = enqueue(item.owner, OperationKind.ANALYZE, f"analyze:{item.pk}:{count}:{timezone.now().timestamp()}", item=item)
     messages.info(request, "Photo analysis queued. Its observations will appear here when ready.")
@@ -568,13 +577,37 @@ class DefaultsForm(forms.Form):
 
 def connections(request):
     rows = Connection.objects.filter(owner=request.user)
+    ai_config = openai_config.configuration_for(request.user)
     return render(request, "resale/connections.html", {
         "connections": [(row, DefaultsForm(row.channel, initial=row.defaults)) for row in rows],
         "reverb_form": ReverbConnectionForm(), "ebay_ready": credentials.oauth_ready(Channel.EBAY),
         "etsy_ready": credentials.oauth_ready(Channel.ETSY), "ebay_env": settings.EBAY_ENV,
-        "reverb_env": settings.REVERB_ENV, "ai_enabled": bool(settings.OPENAI_API_KEY),
-        "ai_limit": settings.AI_DAILY_ANALYSES, "ai_model": settings.OPENAI_MODEL,
+        "reverb_env": settings.REVERB_ENV,
+        "openai_form": OpenAIConfigForm(initial={"model": ai_config.model, "daily_limit": ai_config.daily_limit}),
+        "openai_key_saved": openai_config.has_api_key(ai_config),
+        "openai_environment_key": openai_config.using_environment_key(ai_config),
+        "openai_paused": ai_config.daily_limit <= 0,
     })
+
+
+@require_POST
+@sensitive_post_parameters("api_key")
+@sensitive_variables("values")
+def save_openai(request):
+    try:
+        if request.POST.get("action") == "remove":
+            openai_config.save_configuration(request.user, remove_key=True)
+            messages.success(request, "OpenAI API key removed.")
+        else:
+            values = form_values(OpenAIConfigForm(request.POST))
+            openai_config.save_configuration(request.user, **values)
+            messages.success(request, "OpenAI settings saved.")
+    except ValidationError as error:
+        for message in error.messages:
+            messages.error(request, message)
+    except ProviderError as error:
+        messages.error(request, str(error))
+    return redirect(reverse("connections") + "#openai")
 
 
 @require_POST
