@@ -19,6 +19,7 @@ Development branch: `codex/django-resale-manager`. All authored code, migrations
 | Vision | Structured local fixture and real upload in browser | Low-confidence identity stayed unknown and required owner review. No live OpenAI request was exercised. |
 | Compose | Isolated Docker project with PostgreSQL 17, Redis, Gunicorn, worker and beat | Clean migration, healthy web/database/broker, and a stored job picked up by the live worker. |
 | Backup and restore | Isolated Compose services and a separate restore database | Database and media checksums matched, the restored probe item was present and one restored photo matched its stored SHA-256 digest. |
+| Proxmox deployment tools | Isolated Docker Desktop projects with Caddy internal TLS and PostgreSQL 17 | Verified installer prompts and owner creation, HTTPS, signed photo delivery, worker recovery, backup restore, and a Git-bundle upgrade that preserved settings, TLS trust, inventory and photos. The public TLS configuration passed validation. Guest and public DNS verification remain open in the [release checklist](RELEASE_CHECKLIST.md). |
 | Provider sandbox and live seller writes | No credentials or seller authorization | Pending. No actual listings were published or withdrawn. The browser screenshots exercise the sandbox configuration with local HTTP fixtures. |
 
 ## Screenshots
@@ -42,5 +43,5 @@ Screenshots show local test data. The eBay marketplace response and OfferUp regi
 | Pricing | Reverb shows linked displayed prices for sold listings. eBay verified sold comparables require separately authorized data. Net proceeds, FX and fee estimates are unavailable. |
 | Channel settings | Assisted posting uses the destination site and an owner-entered listing URL. Vinted Pro, Meta partner access and consumer browser automation are excluded. |
 | Vision | OpenAI configuration and live model behavior need owner validation. Descriptions are deterministic and use approved facts. |
-| Deployment | The Proxmox hostname, reverse proxy and production backup schedule are deployment-specific. HSTS subdomain coverage and browser preload stay opt-in. |
+| Deployment | The installer supports public and internal TLS. Verification of the Proxmox guest, DNS and systemd timer is still pending. HSTS subdomain coverage and browser preload stay opt-in. |
 | Legacy data | The initial database is empty. A Sell Hub SQLite data export was outside the supplied materials. |
