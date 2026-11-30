@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+CDPATH='' cd -- "$(dirname -- "$0")"
+
+port=${SELLHUB_DEV_PORT:-8000}
+case "$port" in
+    ''|*[!0-9]*)
+        printf '%s\n' 'SELLHUB_DEV_PORT must be a TCP port number.' >&2
+        exit 2
+        ;;
+esac
+if ! [ "$port" -ge 1024 ] || ! [ "$port" -le 65535 ]; then
+    printf '%s\n' 'SELLHUB_DEV_PORT must be between 1024 and 65535.' >&2
+    exit 2
+fi
+
+python=.venv/bin/python
+if [ ! -x "$python" ]; then
+    bootstrap_python=${SELLHUB_PYTHON:-python3.13}
+    if ! command -v "$bootstrap_python" >/dev/null 2>&1; then
+        printf '%s\n' 'Python 3.13 is required. Install it with brew install python@3.13 or set SELLHUB_PYTHON to its path.' >&2
+        exit 1
+    fi
+    "$bootstrap_python" -m venv .venv
+fi
+
+requirements_stamp=.venv/.sellhub-runtime
+fingerprint=$(cksum < requirements.txt)
+if [ ! -f "$requirements_stamp" ] || [ "$(cat "$requirements_stamp")" != "$fingerprint" ]; then
+    printf '%s\n' 'Installing local Python dependencies.'
+    "$python" -m pip --disable-pip-version-check --quiet install -r requirements.txt
+    printf '%s\n' "$fingerprint" > "$requirements_stamp"
+fi
+
+# Use the local Django database and run tasks in process, including in a deployment shell.
+unset POSTGRES_HOST DJANGO_SETTINGS_MODULE
+export DJANGO_PRODUCTION=0 DJANGO_DEBUG=1 CELERY_TASK_ALWAYS_EAGER=1
+export DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+"$python" manage.py migrate --noinput
+
+has_owner=$("$python" manage.py shell --verbosity 0 -c '
+from django.contrib.auth import get_user_model
+
+owners = get_user_model().objects.filter(is_active=True)
+print("yes" if any(owner.has_usable_password() for owner in owners.iterator()) else "no")
+')
+if [ "$has_owner" != yes ]; then
+    printf '%s\n' 'Create an owner account for your local database.'
+    if [ -n "${DJANGO_SUPERUSER_USERNAME:-}" ] && [ -n "${DJANGO_SUPERUSER_PASSWORD:-}" ]; then
+        "$python" manage.py createsuperuser --noinput --email "${DJANGO_SUPERUSER_EMAIL:-}"
+    elif [ -t 0 ]; then
+        "$python" manage.py createsuperuser
+    else
+        printf '%s\n' 'Run ./dev in a terminal or set DJANGO_SUPERUSER_USERNAME and DJANGO_SUPERUSER_PASSWORD for first setup.' >&2
+        exit 1
+    fi
+fi
+
+printf '\nSell Hub is starting at http://127.0.0.1:%s/\n' "$port"
+exec "$python" manage.py runserver "127.0.0.1:$port"

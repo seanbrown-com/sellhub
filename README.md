@@ -8,23 +8,31 @@ A self-hosted Django inventory and resale manager. Start with photos, confirm it
 - [Reference code and versions](docs/REFERENCE_CODE_MAP.md)
 - [Test and implementation report](docs/TEST_REPORT.md)
 
-## Run locally
+## Run locally on macOS
+
+With Python 3.13 installed (`brew install python@3.13` if needed), run this from the repository:
 
 ```sh
-python3.13 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements-dev.txt
-python manage.py migrate
-python manage.py createsuperuser
-python manage.py collectstatic --noinput
-CELERY_TASK_ALWAYS_EAGER=1 DJANGO_DEBUG=1 python manage.py runserver
+./dev
 ```
 
-Open http://localhost:8000 and sign in. SQLite and eager tasks are for local development. Compose runs PostgreSQL, Redis, a Celery worker and a scheduler. Production workers keep provider jobs and their evidence in PostgreSQL.
+Create your local owner account when prompted, then open [Sell Hub on localhost](http://127.0.0.1:8000/). The script creates or reuses `.venv`, installs runtime dependencies, applies migrations, and starts Django with auto-reload. It uses SQLite and runs jobs in process. Your database and photos persist between runs.
+
+- If port 8000 is busy, use `SELLHUB_DEV_PORT=8001 ./dev`.
+- For a Python installation outside your shell's path, use `SELLHUB_PYTHON=/path/to/python3.13 ./dev`.
+- Pass optional integration settings, such as `OPENAI_API_KEY`, through your shell environment. The [marketplace setup guide](docs/MARKETPLACES.md) covers credentials and HTTPS prerequisites.
+
+Use [Docker Compose](docs/DEPLOYMENT.md) when you need PostgreSQL, Redis, worker retries, or the production deployment layout.
+
+## Run tests
+
+After the local environment has been set up:
 
 ```sh
-python -m playwright install chromium
-pytest -q
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python manage.py collectstatic --noinput
+.venv/bin/python -m playwright install chromium
+.venv/bin/python -m pytest -q
 ```
 
-The database concurrency test runs when `POSTGRES_HOST` is set. The marketplace tests use local HTTP fixtures. Use the marketplace setup guide to configure sandbox or live seller accounts.
+The database concurrency test runs when `POSTGRES_HOST` is set. The marketplace tests use local HTTP fixtures.
