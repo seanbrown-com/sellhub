@@ -22,15 +22,18 @@ from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_POST
 
-from . import credentials, openai_config
+from . import credentials, marketplace_config, openai_config
 from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
 from .drafts import DraftForm, eligibility, make_drafts, master
-from .forms import AssistedForm, ComparableForm, FactsForm, OpenAIConfigForm, PhotoMetaForm, PriceForm, SaleForm
+from .forms import (
+    AssistedForm, ComparableForm, FactsForm, MarketplaceEnvironmentForm, MarketplaceOAuthForm, OpenAIConfigForm,
+    PhotoMetaForm, PriceForm, SaleForm,
+)
 from .inventory import audit, check_edit, delete_photo_file, invalidate, review_values, store_photos
 from .media import DELIVERY_AGE, SALT
 from .models import (
     Channel, Comparable, ComparableKind, Connection, Item, ItemKind, ItemRevision, ItemStatus, Listing, ListingDraft, ListingState,
-    LoginWindow, Operation, OperationKind, OperationState, Photo, PriceSnapshot, Sale, Tag, Thread,
+    LoginWindow, Operation, OperationKind, OperationState, Photo, PriceSnapshot, Sale, SellerEnvironment, Tag, Thread,
 )
 from .operations import IN_PROGRESS, approve_publish, confirm_ended, end_job, enqueue, mark_sold, refresh_item, register_assisted
 from .pricing import (
@@ -179,7 +182,8 @@ def detail(request, item_id):
         approved = item.approved_revisions.filter(revision=item.revision).select_related("analysis").first()
         analysis = approved.analysis if approved else None
     connections = {row.channel: row for row in Connection.objects.filter(owner=request.user, enabled=True)
-                   if row.encrypted_credentials and row.environment == publish_environment(row.channel)}
+                   if row.encrypted_credentials and row.environment == publish_environment(row.channel, item.owner_id)
+                   and marketplace_config.has_matching_application(row)}
     cards, available = [], []
     drafts = {}
     for draft in item.drafts.filter(revision=item.revision).order_by("pk"):
@@ -616,19 +620,71 @@ class DefaultsForm(forms.Form):
             self.fields[key] = forms.RegexField(r"^[A-Za-z0-9_-]+$", max_length=100, required=False, label=label)
 
 
+def oauth_panel(owner_id, channel, environment):
+    config = marketplace_config.configuration_for(owner_id, channel, environment)
+    callback = credentials.oauth_callback_url(channel)
+    saved = bool(config.client_id and config.encrypted_client_secret)
+    return {
+        "channel": channel, "environment": environment,
+        "form": MarketplaceOAuthForm(channel, initial={"client_id": config.client_id, "runame": config.runame},
+                                     auto_id=f"id_{channel}_{environment}_%s"),
+        "saved": saved, "callback": callback,
+        "ready": saved and bool(config.runame if channel == Channel.EBAY else callback),
+    }
+
+
 def connections(request):
     rows = Connection.objects.filter(owner=request.user)
     ai_config = openai_config.configuration_for(request.user)
+    owner_id = request.user.pk
+    ebay_env = publish_environment(Channel.EBAY, owner_id)
+    reverb_env = publish_environment(Channel.REVERB, owner_id)
+    ebay_apps = [oauth_panel(owner_id, Channel.EBAY, environment) for environment in SellerEnvironment.values]
     return render(request, "resale/connections.html", {
         "connections": [(row, DefaultsForm(row.channel, initial=row.defaults)) for row in rows],
-        "reverb_form": ReverbConnectionForm(), "ebay_ready": credentials.oauth_ready(Channel.EBAY),
-        "etsy_ready": credentials.oauth_ready(Channel.ETSY), "ebay_env": settings.EBAY_ENV,
-        "reverb_env": settings.REVERB_ENV,
+        "ebay_apps": ebay_apps, "ebay_env": ebay_env,
+        "ebay_environment_form": MarketplaceEnvironmentForm(initial={"environment": ebay_env}, auto_id="id_ebay_%s"),
+        "etsy_app": oauth_panel(owner_id, Channel.ETSY, SellerEnvironment.PRODUCTION),
+        "reverb_form": ReverbConnectionForm(), "reverb_env": reverb_env,
+        "reverb_environment_form": MarketplaceEnvironmentForm(initial={"environment": reverb_env}, auto_id="id_reverb_%s"),
         "openai_form": OpenAIConfigForm(initial={"model": ai_config.model, "daily_limit": ai_config.daily_limit}),
         "openai_key_saved": openai_config.has_api_key(ai_config),
         "openai_environment_key": openai_config.using_environment_key(ai_config),
         "openai_paused": ai_config.daily_limit <= 0,
     })
+
+
+@require_POST
+@sensitive_post_parameters("client_secret")
+@sensitive_variables("values")
+def save_marketplace_oauth(request, channel, environment):
+    if (channel not in {Channel.EBAY, Channel.ETSY} or environment not in SellerEnvironment.values
+            or (channel == Channel.ETSY and environment != SellerEnvironment.PRODUCTION)):
+        raise Http404
+    try:
+        values = form_values(MarketplaceOAuthForm(channel, request.POST))
+        marketplace_config.save_application(request.user.pk, channel, environment, **values)
+        messages.success(request, f"{Channel(channel).label} {environment} app credentials saved.")
+    except ValidationError as error:
+        for message in error.messages:
+            messages.error(request, message)
+    except ProviderError as error:
+        messages.error(request, str(error))
+    return redirect(reverse("connections") + f"#{channel}")
+
+
+@require_POST
+def save_marketplace_environment(request, channel):
+    if channel not in {Channel.EBAY, Channel.REVERB}:
+        raise Http404
+    try:
+        values = form_values(MarketplaceEnvironmentForm(request.POST))
+        marketplace_config.select_environment(request.user.pk, channel, values["environment"])
+        messages.success(request, f"{Channel(channel).label} now uses {SellerEnvironment(values['environment']).label}.")
+    except ValidationError as error:
+        for message in error.messages:
+            messages.error(request, message)
+    return redirect(reverse("connections") + f"#{channel}")
 
 
 @require_POST
@@ -723,7 +779,9 @@ def inbox(request, thread_id=None):
 
 @require_POST
 def refresh_inbox(request):
-    connection = Connection.objects.filter(owner=request.user, channel=Channel.EBAY, enabled=True).first()
+    environment = publish_environment(Channel.EBAY, request.user.pk)
+    connection = Connection.objects.filter(owner=request.user, channel=Channel.EBAY, enabled=True,
+                                           environment=environment).first()
     if not connection:
         messages.error(request, "Connect the original eBay seller account first.")
         return redirect("inbox")

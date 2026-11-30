@@ -10,6 +10,7 @@ from django.utils import timezone
 from .channels import DIRECT, assisted_listing, publish_environment
 from .drafts import DraftForm, eligibility
 from .inventory import audit
+from .marketplace_config import has_matching_application
 from .models import (
     Channel, Connection, Item, ItemStatus, Listing, ListingDraft, ListingState, Operation,
     OperationKind, OperationState, Sale,
@@ -65,7 +66,9 @@ def approve_publish(item, draft_ids):
     if not drafts or len(drafts) != len(draft_ids) or len({draft.channel for draft in drafts}) != len(drafts):
         raise ValidationError("Review one current preview for each selected marketplace.")
     connections = {row.channel: row for row in Connection.objects.filter(owner=item.owner, enabled=True)
-                   if row.encrypted_credentials and row.region == "US" and row.environment == publish_environment(row.channel)}
+                   if row.encrypted_credentials and row.region == "US"
+                   and row.environment == publish_environment(row.channel, item.owner_id)
+                   and has_matching_application(row)}
     photo_ids = list(item.photos.values_list("id", flat=True))
     for candidate in drafts:
         channel = candidate.channel
@@ -233,8 +236,10 @@ def guard(op, stage):
     if op.kind == OperationKind.PUBLISH:
         if not item or item.frozen or item.revision != op.revision:
             raise Freeze
-        if listing.connection.environment != publish_environment(listing.channel):
+        if listing.connection.environment != publish_environment(listing.channel, listing.connection.owner_id):
             raise ProviderError("The configured marketplace environment changed after approval.")
+        if not has_matching_application(listing.connection):
+            raise ProviderError("Save the marketplace app credentials and reconnect the seller account in Settings.")
         if not listing.draft.approved_at or item.floor is None or listing.price < item.floor:
             raise ProviderError("The publication approval, minimum price or connection changed.")
     current.write_checkpoint = stage

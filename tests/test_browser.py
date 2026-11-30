@@ -10,6 +10,7 @@ from django.urls import reverse
 from PIL import Image
 
 from resale.credentials import connect
+from resale.marketplace_config import save_application
 from resale.models import Item, Listing, OperationKind
 from resale.tasks import run_operation
 from tests.test_marketplaces import ebay_network, mocked_http
@@ -32,6 +33,7 @@ def test_phone_photo_to_assisted_and_mock_ebay_sale(live_server, owner, settings
             with Image.open(output) as saved:
                 assert saved.width >= 390 and saved.height >= 800
 
+    save_application(owner.pk, "ebay", "sandbox", client_id="app-key", client_secret="app-secret")
     connect(owner, "ebay", "sandbox", "browser-test", {"access_token": "fixture-token"}, [])
 
     def database(fn):

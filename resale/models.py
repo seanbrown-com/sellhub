@@ -20,6 +20,11 @@ class Channel(models.TextChoices):
     DEPOP = "depop", "Depop"
 
 
+class SellerEnvironment(models.TextChoices):
+    SANDBOX = "sandbox", "Sandbox"
+    PRODUCTION = "production", "Production"
+
+
 class ItemStatus(models.TextChoices):
     DRAFT = "draft", "Draft"
     REVIEW = "identity_review", "Identity review"
@@ -215,6 +220,7 @@ class Connection(models.Model):
     expires_at = models.DateTimeField(null=True, blank=True)
     enabled = models.BooleanField(default=True)
     defaults = models.JSONField(default=dict)
+    oauth_client_id = models.CharField(max_length=200, blank=True, default="")
 
     class Meta:
         constraints = [
@@ -355,3 +361,28 @@ class OpenAIConfig(models.Model):
     model = models.CharField(max_length=80)
     daily_limit = models.PositiveIntegerField()
     encrypted_api_key = models.TextField(blank=True)
+
+
+class MarketplaceOAuthConfig(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    channel = models.CharField(max_length=12, choices=[(channel.value, channel.label) for channel in (Channel.EBAY, Channel.ETSY)])
+    environment = models.CharField(max_length=12, choices=SellerEnvironment)
+    client_id = models.CharField(max_length=200, blank=True, default="")
+    encrypted_client_secret = models.TextField(blank=True)
+    runame = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "channel", "environment"], name="unique_oauth_app_environment"),
+        ]
+
+
+class MarketplaceEnvironment(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    channel = models.CharField(max_length=12, choices=[(channel.value, channel.label) for channel in (Channel.EBAY, Channel.REVERB)])
+    environment = models.CharField(max_length=12, choices=SellerEnvironment)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "channel"], name="unique_marketplace_environment"),
+        ]

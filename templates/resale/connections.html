@@ -3,13 +3,28 @@
 {% block content %}
 <div class="page-title"><div><h1>Settings</h1><p class="muted">Manage photo recognition, seller accounts, and listing defaults.</p></div></div>
 <div class="settings-grid">
-  <section class="panel"><h2>eBay US</h2><p class="muted">{{ ebay_env|capfirst }} · Seller OAuth</p>
-    {% if ebay_ready %}<form method="post" action="{% url 'oauth_start' 'ebay' %}">{% csrf_token %}<button>Connect eBay</button></form>{% else %}<p>Configure the eBay app, application secret and RuName on the server to connect.</p>{% endif %}
+  <section class="panel" id="ebay"><h2>eBay US</h2><p class="muted">{{ ebay_env|capfirst }} · Seller OAuth</p>
+    {% include 'resale/marketplace_environment.html' with marketplace='ebay' form=ebay_environment_form %}
+    {% if ebay_apps.0.callback %}<p>Register this as the eBay Auth Accepted URL <code>{{ ebay_apps.0.callback }}</code></p>{% endif %}
+    {% for app in ebay_apps %}
+    <details class="listing"{% if app.environment == ebay_env %} open{% endif %}>
+      <summary>{{ app.environment|capfirst }} app credentials{% if app.saved %} · Saved{% endif %}</summary>
+      {% include 'resale/marketplace_oauth_form.html' with app=app %}
+      {% if app.environment == ebay_env and app.ready %}
+      <form method="post" action="{% url 'oauth_start' 'ebay' %}">{% csrf_token %}<button>Connect eBay</button></form>
+      {% endif %}
+    </details>
+    {% endfor %}
   </section>
-  <section class="panel"><h2>Etsy</h2><p class="muted">Production · Shop OAuth</p>
-    {% if etsy_ready %}<form method="post" action="{% url 'oauth_start' 'etsy' %}">{% csrf_token %}<button>Connect Etsy</button></form>{% else %}<p>Configure the Etsy app and public site URL on the server to connect.</p>{% endif %}
+  <section class="panel" id="etsy"><h2>Etsy</h2><p class="muted">Production · Shop OAuth</p>
+    {% if etsy_app.callback %}<p>Register this as the Etsy redirect URI <code>{{ etsy_app.callback }}</code></p>
+    {% else %}<p>Set the site's HTTPS address before connecting Etsy.</p>{% endif %}
+    {% if etsy_app.saved %}<p>App credentials saved.</p>{% endif %}
+    {% include 'resale/marketplace_oauth_form.html' with app=etsy_app %}
+    {% if etsy_app.ready %}<form method="post" action="{% url 'oauth_start' 'etsy' %}">{% csrf_token %}<button>Connect Etsy</button></form>{% endif %}
   </section>
-  <section class="panel"><h2>Reverb</h2><p class="muted">{{ reverb_env|capfirst }} · Personal access token</p>
+  <section class="panel" id="reverb"><h2>Reverb</h2><p class="muted">{{ reverb_env|capfirst }} · Personal access token</p>
+    {% include 'resale/marketplace_environment.html' with marketplace='reverb' form=reverb_environment_form %}
     <form method="post" action="{% url 'reverb_connect' %}" class="flow">{% csrf_token %}{{ reverb_form.as_p }}<div><button>Verify and connect shop</button></div></form>
   </section>
   <section class="panel" id="openai"><h2>OpenAI photo recognition</h2>

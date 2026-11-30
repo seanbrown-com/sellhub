@@ -96,16 +96,7 @@ DATA_UPLOAD_MAX_NUMBER_FILES = 8
 DATA_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 MARKETPLACE_KEYS = os.getenv("MARKETPLACE_ENCRYPTION_KEYS", "").split()
-EBAY_ENV = os.getenv("EBAY_ENV", "sandbox")
-EBAY_CLIENT_ID = os.getenv("EBAY_CLIENT_ID", "")
-EBAY_CLIENT_SECRET = os.getenv("EBAY_CLIENT_SECRET", "")
-EBAY_RUNAME = os.getenv("EBAY_RUNAME", "")
 EBAY_ENABLE_BROWSE = os.getenv("EBAY_ENABLE_BROWSE") == "1"
-ETSY_CLIENT_ID = os.getenv("ETSY_CLIENT_ID", "")
-ETSY_CLIENT_SECRET = os.getenv("ETSY_CLIENT_SECRET", "")
-REVERB_ENV = os.getenv("REVERB_ENV", "production")
-if {EBAY_ENV, REVERB_ENV} - {"sandbox", "production"}:
-    raise ImproperlyConfigured("EBAY_ENV and REVERB_ENV must be sandbox or production.")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 AI_DAILY_ANALYSES = int(os.getenv("AI_DAILY_ANALYSES", "10"))

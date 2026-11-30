@@ -6,8 +6,10 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.utils.dateparse import parse_datetime
 
+from .channels import publish_environment
 from .inventory import audit
-from .models import ComparableKind, ItemKind, Listing
+from .marketplace_config import application_credentials
+from .models import Channel, ComparableKind, ItemKind, Listing, SellerEnvironment
 from .openai_config import api_key_for, has_api_key
 from .providers import comparable_web
 from .providers.base import ProviderError, public_link, request
@@ -37,8 +39,11 @@ def as_record(provider, source_id, url, title, money, currency, kind, *, conditi
 class ReverbPricing:
     name = "Reverb"
 
+    def __init__(self, owner_id):
+        self.owner_id = owner_id
+
     def search(self, query):
-        if settings.REVERB_ENV != "production":
+        if publish_environment(Channel.REVERB, self.owner_id) != SellerEnvironment.PRODUCTION:
             raise ProviderError("Reverb sandbox data is excluded from pricing.")
         for kind, extra in ((ComparableKind.ASK, {}), (ComparableKind.SOLD, {"show_only_sold": "true"})):
             response = request("GET", reverb_host("production") + "/api/listings",
@@ -67,10 +72,14 @@ class ReverbPricing:
 class EbayBrowsePricing:
     name = "eBay Browse"
 
+    def __init__(self, owner_id):
+        self.owner_id = owner_id
+
     def search(self, query):
-        if not settings.EBAY_ENABLE_BROWSE or settings.EBAY_ENV != "production":
+        if not settings.EBAY_ENABLE_BROWSE or publish_environment(Channel.EBAY, self.owner_id) != SellerEnvironment.PRODUCTION:
             raise ProviderError("Production eBay Browse access is not enabled.")
-        token = app_token("production")
+        app = application_credentials(self.owner_id, Channel.EBAY, "production")
+        token = app_token("production", app)
         response = request("GET", ebay_host("production") + "/buy/browse/v1/item_summary/search",
                            headers={"Authorization": f"Bearer {token}", "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"},
                            params={"q": query[:100], "limit": 25, "filter": "buyingOptions:{FIXED_PRICE}"})
@@ -157,10 +166,11 @@ def collect(profile, config=None):
     criteria.extend([" ".join(storage_capacities(variant)) or variant, facts.get("size", "")])
     query = " ".join(dict.fromkeys(part for part in criteria if part)) or profile["title"]
     providers = []
+    owner_id = config.owner_id if config else None
     if profile["category"] == ItemKind.GEAR:
-        providers.append(ReverbPricing())
-    if settings.EBAY_ENABLE_BROWSE and settings.EBAY_ENV == "production":
-        providers.append(EbayBrowsePricing())
+        providers.append(ReverbPricing(owner_id))
+    if settings.EBAY_ENABLE_BROWSE and publish_environment(Channel.EBAY, owner_id) == SellerEnvironment.PRODUCTION:
+        providers.append(EbayBrowsePricing(owner_id))
     records, notes, completed = [], [], False
     for provider in providers:
         try:

@@ -1,5 +1,4 @@
-from django.conf import settings
-
+from resale.marketplace_config import application_for_connection
 from resale.models import ListingState
 
 from .base import Observation, ProviderError, public_link, request, strict_id
@@ -7,13 +6,14 @@ from .base import Observation, ProviderError, public_link, request, strict_id
 BASE = "https://api.etsy.com/v3/application"
 
 
-def app_header():
-    return {"x-api-key": f"{settings.ETSY_CLIENT_ID}:{settings.ETSY_CLIENT_SECRET}"}
+def app_header(app):
+    return {"x-api-key": f"{app.client_id}:{app.client_secret}"}
 
 
 class Etsy:
-    def __init__(self, connection, token):
-        self.headers = {**app_header(), "Authorization": f"Bearer {token}"}
+    def __init__(self, connection, token, *, application=None):
+        app = application or application_for_connection(connection)
+        self.headers = {**app_header(app), "Authorization": f"Bearer {token}"}
         self.shop_id = strict_id(connection.account)
 
     def api(self, method, path, **kwargs):

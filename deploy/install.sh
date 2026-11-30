@@ -107,8 +107,6 @@ POSTGRES_DB=sellhub
 POSTGRES_USER=sellhub
 POSTGRES_PASSWORD=$database_password
 MARKETPLACE_ENCRYPTION_KEYS=$encryption_key
-EBAY_ENV=sandbox
-REVERB_ENV=sandbox
 ENV
         ln -- "$candidate" "$SELLHUB_ENV_FILE"
     )

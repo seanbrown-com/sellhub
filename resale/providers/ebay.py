@@ -1,7 +1,6 @@
 from html import escape
 
-from django.conf import settings
-
+from resale.marketplace_config import application_for_connection
 from resale.models import ListingState
 
 from .base import Observation, ProviderError, request, strict_id
@@ -20,6 +19,7 @@ def api_host(environment):
 
 class Ebay:
     def __init__(self, connection, token):
+        self.connection = connection
         self.environment = connection.environment
         self.host = api_host(self.environment)
         self.site = "www.sandbox.ebay.com" if connection.environment == "sandbox" else "www.ebay.com"
@@ -61,7 +61,8 @@ class Ebay:
             if rule.get("marketplaceId") != "EBAY_US":
                 raise ProviderError("The selected eBay business policies must belong to eBay US.")
         category = strict_id(data["category"])
-        app_headers = {"Authorization": f"Bearer {app_token(self.environment)}"}
+        app = application_for_connection(self.connection)
+        app_headers = {"Authorization": f"Bearer {app_token(self.environment, app)}"}
         tree = request("GET", self.host + "/commerce/taxonomy/v1/get_default_category_tree_id",
                        headers=app_headers, params={"marketplace_id": "EBAY_US"})
         tree_id = strict_id(tree.get("categoryTreeId"))
@@ -141,9 +142,9 @@ class Ebay:
         self.api("POST", f"/sell/inventory/v1/offer/{strict_id(remote_id)}/withdraw")
 
 
-def app_token(environment):
+def app_token(environment, app):
     result = request("POST", api_host(environment) + "/identity/v1/oauth2/token",
-                     auth=(settings.EBAY_CLIENT_ID, settings.EBAY_CLIENT_SECRET),
+                     auth=(app.client_id, app.client_secret),
                      data={"grant_type": "client_credentials", "scope": "https://api.ebay.com/oauth/api_scope"})
     token = result.get("access_token")
     if not token:

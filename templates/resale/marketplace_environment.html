@@ -1,0 +1,5 @@
+<form method="post" action="{% url 'save_marketplace_environment' marketplace %}" class="inline">
+  {% csrf_token %}
+  {{ form.environment.label_tag }} {{ form.environment }}
+  <button type="submit">Save environment</button>
+</form>

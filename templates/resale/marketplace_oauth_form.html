@@ -1,0 +1,5 @@
+<form method="post" action="{% url 'save_marketplace_oauth' app.channel app.environment %}" class="flow">
+  {% csrf_token %}
+  {{ app.form.as_p }}
+  <div><button type="submit">Save app credentials</button></div>
+</form>

@@ -1,14 +1,24 @@
+from urllib.parse import parse_qs, urlsplit
+
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
+from resale.channels import publish_environment
 from resale.credentials import access_token, connect
 from resale.drafts import DraftForm
 from resale.inbox import rows, save_inbox
-from resale.models import Channel, Connection, Item, Listing, ListingDraft, ListingState, Operation, OperationKind, Sale
+from resale.marketplace_config import application_credentials, save_application, select_environment
+from resale.models import (
+    Channel, Connection, Item, Listing, ListingDraft, ListingState, MarketplaceOAuthConfig,
+    Operation, OperationKind, Sale,
+)
+from resale.openai_config import configuration_for as openai_configuration_for
 from resale.operations import approve_publish, mark_sold
+from resale.pricing import collect, profile_for
 from resale.providers.base import ProviderError
 from resale.tasks import run_operation
 from tests.test_workflow import priced, reviewed
@@ -20,11 +30,13 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def encryption(settings):
     settings.MARKETPLACE_KEYS = [Fernet.generate_key().decode()]
-    settings.REVERB_ENV = "sandbox"
 
 
 def setup_direct(item, channel, encryption, **snapshot):
     account = "123"
+    if channel in {Channel.EBAY, Channel.ETSY}:
+        environment = "sandbox" if channel == Channel.EBAY else "production"
+        save_application(item.owner_id, channel, environment, client_id="app-key", client_secret="app-secret")
     defaults = {"shop_slug": "test-music"} if channel == Channel.REVERB else {}
     conn = connect(item.owner, channel, "sandbox" if channel != Channel.ETSY else "production",
                    account, {"access_token": "provider-secret"}, [], defaults)
@@ -71,6 +83,139 @@ def test_protected_token_storage_and_key_rotation(owner, encryption, settings):
         access_token(row)
 
 
+def test_app_credentials_are_encrypted_and_scoped_to_owner(owner, django_user_model, encryption, settings):
+    settings.EBAY_CLIENT_ID = "legacy-app-id"
+    settings.EBAY_CLIENT_SECRET = "legacy-app-secret"
+    settings.EBAY_RUNAME = "legacy-runame"
+    url = reverse("save_marketplace_oauth", args=[Channel.EBAY, "sandbox"])
+    data = {"client_id": "sandbox-app", "client_secret": "sandbox-secret", "runame": "sandbox-runame"}
+    assert Client().post(url, data).status_code == 302
+    browser = Client(enforce_csrf_checks=True)
+    browser.force_login(owner)
+    assert browser.post(url, data).status_code == 403
+    page = browser.get(reverse("connections"))
+    assert b"legacy-app-id" not in page.content and b"Connect eBay" not in page.content
+    data["csrfmiddlewaretoken"] = browser.cookies["csrftoken"].value
+    page = browser.post(url, data, follow=True)
+    assert b"Connect eBay" in page.content and b"sandbox-secret" not in page.content
+    config = MarketplaceOAuthConfig.objects.get(owner=owner)
+    assert config.encrypted_client_secret and "sandbox-secret" not in config.encrypted_client_secret
+    browser.post(url, {**data, "client_secret": "", "runame": "updated-runame"})
+    app = application_credentials(owner.pk, Channel.EBAY, "sandbox")
+    assert app.runame == "updated-runame" and app.client_secret == "sandbox-secret"
+    browser.post(url, {**data, "client_id": "new-app", "client_secret": ""})
+    config.refresh_from_db()
+    assert config.client_id == "sandbox-app"
+    with pytest.raises(ProviderError, match="Save the eBay US app credentials"):
+        application_credentials(owner.pk, Channel.EBAY, "production")
+    other = django_user_model.objects.create_user("other-owner")
+    browser.force_login(other)
+    assert b"sandbox-app" not in browser.get(reverse("connections")).content
+
+
+@pytest.mark.parametrize("channel", [Channel.EBAY, Channel.ETSY])
+def test_oauth_and_refresh_use_saved_app_credentials(channel, owner_client, owner, encryption, settings, monkeypatch):
+    settings.PUBLIC_BASE_URL = "https://resale.example.com"
+    app_url = reverse("save_marketplace_oauth", args=[channel, "production"])
+    app = {"client_id": "app-key", "client_secret": "app-secret", "runame": "app-runame"}
+    assert owner_client.post(app_url, app).status_code == 302
+    if channel == Channel.EBAY:
+        owner_client.post(reverse("save_marketplace_environment", args=[channel]), {"environment": "production"})
+    start = owner_client.post(reverse("oauth_start", args=[channel]))
+    callback = reverse("oauth_callback", args=[channel])
+    redirect = urlsplit(start["Location"])
+    params = parse_qs(redirect.query)
+    expected_redirect = app["runame"] if channel == Channel.EBAY else settings.PUBLIC_BASE_URL + callback
+    assert redirect.hostname == ("auth.ebay.com" if channel == Channel.EBAY else "www.etsy.com")
+    assert params["client_id"] == ["app-key"] and params["redirect_uri"] == [expected_redirect]
+    grants = []
+
+    def handler(req):
+        if req.method == "POST":
+            fields = parse_qs(req.content.decode())
+            grant = fields["grant_type"][0]
+            grants.append(grant)
+            if channel == Channel.EBAY:
+                assert req.url.host == "api.ebay.com"
+                assert req.headers["Authorization"] == "Basic YXBwLWtleTphcHAtc2VjcmV0"
+            else:
+                assert req.url.host == "api.etsy.com" and fields["client_id"] == ["app-key"]
+                if grant == "authorization_code":
+                    assert fields["code_verifier"] == [owner_verifier]
+                    assert params["code_challenge_method"] == ["S256"]
+            if grant == "authorization_code":
+                assert fields["code"] == ["provider-code"] and fields["redirect_uri"] == [expected_redirect]
+                return response({"access_token": "first-access", "refresh_token": "refresh-key", "expires_in": 3600})
+            assert fields["refresh_token"] == ["refresh-key"]
+            return response({"access_token": "refreshed-access", "expires_in": 3600})
+        if channel == Channel.EBAY:
+            assert req.url.host == "apiz.ebay.com"
+            return response({"userId": "seller-1"})
+        assert req.headers["x-api-key"] == "app-key:app-secret"
+        if req.url.path.endswith("/users/me"):
+            return response({"user_id": 9, "shop_id": 123})
+        assert req.url.path.endswith("/shops/123")
+        return response({"user_id": 9, "shop_id": 123, "currency_code": "USD"})
+
+    owner_verifier = owner_client.session[f"oauth_{channel}"]["verifier"]
+    mocked_http(monkeypatch, handler)
+    result = owner_client.get(callback, {"state": params["state"][0], "code": "provider-code"}, follow=True)
+    assert b"seller account connected." in result.content
+    connection = Connection.objects.get(owner=owner, channel=channel)
+    assert connection.oauth_client_id == "app-key" and connection.environment == "production"
+    assert access_token(connection) == "first-access"
+    connection.expires_at = timezone.now()
+    connection.save(update_fields=["expires_at"])
+    assert access_token(connection) == "refreshed-access"
+    assert grants == ["authorization_code", "refresh_token"]
+    owner_client.post(app_url, {**app, "client_id": "different-app"})
+    connection.expires_at = timezone.now()
+    connection.save(update_fields=["expires_at"])
+    with pytest.raises(ProviderError, match="Reconnect the seller account"):
+        access_token(connection)
+    assert grants == ["authorization_code", "refresh_token"]
+
+
+def test_environment_change_cancels_pending_oauth_and_is_owner_specific(owner_client, owner, django_user_model,
+                                                                      encryption, monkeypatch):
+    save_application(owner.pk, Channel.EBAY, "sandbox", client_id="sandbox-app", client_secret="sandbox-secret",
+                     runame="sandbox-runame")
+    start = owner_client.post(reverse("oauth_start", args=[Channel.EBAY]))
+    state = parse_qs(urlsplit(start["Location"]).query)["state"][0]
+    for channel in (Channel.EBAY, Channel.REVERB):
+        owner_client.post(reverse("save_marketplace_environment", args=[channel]), {"environment": "production"})
+        assert publish_environment(channel, owner.pk) == "production"
+    other = django_user_model.objects.create_user("another-owner")
+    assert publish_environment(Channel.EBAY, other.pk) == "sandbox"
+    assert publish_environment(Channel.REVERB, other.pk) == "sandbox"
+    mocked_http(monkeypatch, lambda req: pytest.fail("The expired environment was used for OAuth."))
+    result = owner_client.get(reverse("oauth_callback", args=[Channel.EBAY]), {"state": state, "code": "old-code"}, follow=True)
+    assert b"The marketplace environment changed." in result.content
+    assert not Connection.objects.exists()
+
+
+def test_browse_uses_the_owners_production_credentials(owner, encryption, settings, monkeypatch):
+    settings.EBAY_ENABLE_BROWSE = True
+    settings.OPENAI_API_KEY = ""
+    save_application(owner.pk, Channel.EBAY, "production", client_id="app-key", client_secret="app-secret")
+    profile = profile_for({"brand": "Test", "model": "Model 42"})
+
+    def handler(req):
+        assert req.url.host == "api.ebay.com"
+        if req.url.path.endswith("/oauth2/token"):
+            assert req.headers["Authorization"] == "Basic YXBwLWtleTphcHAtc2VjcmV0"
+            return response({"access_token": "application-token"})
+        assert req.url.path == "/buy/browse/v1/item_summary/search"
+        assert req.headers["Authorization"] == "Bearer application-token"
+        return response({"itemSummaries": []})
+
+    mocked_http(monkeypatch, handler)
+    assert not collect(profile, openai_configuration_for(owner))[2]
+    select_environment(owner.pk, Channel.EBAY, "production")
+    _, notes, completed = collect(profile, openai_configuration_for(owner))
+    assert completed and "eBay Browse: 0 listing candidates." in notes
+
+
 def test_etsy_form_rejects_ordinary_resale_and_made_to_order_vintage():
     form = {
         "title": "Cymbal", "body": "Used, unverified age", "price": "160", "category": "424",
@@ -86,6 +231,7 @@ def test_publish_requires_approval_connection_attributes_and_floor(owner_client,
     draft = priced.drafts.get(channel="ebay")
     owner_client.post(reverse("publish", args=[priced.pk]), {"draft": [draft.pk]})
     assert not Listing.objects.exists()
+    save_application(priced.owner_id, Channel.EBAY, "sandbox", client_id="app-key", client_secret="app-secret")
     connect(priced.owner, Channel.EBAY, "sandbox", "seller-1", {"access_token": "sandbox-token"}, [])
     invalid = {"ebay-title": "Cymbal", "ebay-body": "Cymbal", "ebay-price": "150", "ebay-category": "12",
                "ebay-condition_code": "USED_GOOD", "ebay-location": "USA",
@@ -109,6 +255,7 @@ def ebay_network(draft, *, before_publish=None, fail_end=False, sold_quantity=0)
         state["calls"].append((method, path))
         assert req.url.host == "api.sandbox.ebay.com"
         if path.endswith("/oauth2/token"):
+            assert req.headers["Authorization"] == "Basic YXBwLWtleTphcHAtc2VjcmV0"
             return response({"access_token": "application-token"})
         if path.endswith("/offer"):
             if method == "GET":
@@ -246,8 +393,8 @@ def test_queued_publish_canceled_by_sale(priced, encryption, monkeypatch):
     assert listing.state == "canceled"
 
 
-def test_reverb_connection_from_settings(owner_client, owner, encryption, settings, monkeypatch):
-    settings.REVERB_ENV = "production"
+def test_reverb_connection_from_settings(owner_client, owner, encryption, monkeypatch):
+    owner_client.post(reverse("save_marketplace_environment", args=[Channel.REVERB]), {"environment": "production"})
 
     def handler(req):
         assert req.method == "GET" and req.url.host == "api.reverb.com"
@@ -320,6 +467,7 @@ def test_reverb_ownership_draft_publish_and_verified_end(priced, encryption, set
     run(op, due=True)
     listing.refresh_from_db()
     assert listing.state == "active" and state["creates"] == state["publishes"] == 1
+    select_environment(priced.owner_id, Channel.REVERB, "production")
     run(mark_sold(priced).operations.get())
     listing.refresh_from_db()
     assert listing.state == "ended"
@@ -333,6 +481,7 @@ def test_etsy_uploads_image_before_activation_and_independently_reads_end(priced
 
     def handler(req):
         nonlocal state
+        assert req.headers["x-api-key"] == "app-key:app-secret"
         path = req.url.path
         log.append((req.method, path))
         if path.endswith("/shops/123"):

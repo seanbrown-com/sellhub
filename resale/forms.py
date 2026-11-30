@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django import forms
 
-from .models import Channel, ComparableKind, ItemKind, Photo
+from .models import Channel, ComparableKind, ItemKind, Photo, SellerEnvironment
 
 
 class OpenAIConfigForm(forms.Form):
@@ -19,6 +19,32 @@ class OpenAIConfigForm(forms.Form):
         min_value=0, max_value=2147483647, label="Analyses per 24 hours",
         help_text="Set to 0 to pause photo analysis.",
     )
+
+
+class MarketplaceOAuthForm(forms.Form):
+    client_id = forms.RegexField(r"^[A-Za-z0-9_-]+\Z", max_length=200, label="Client ID")
+    client_secret = forms.RegexField(
+        r"^[\x21-\x7e]+\Z", max_length=1024, required=False, label="Client secret",
+        widget=forms.PasswordInput(attrs={"autocomplete": "new-password", "spellcheck": "false"}),
+        help_text="Leave blank to keep the current secret for this app ID.",
+    )
+
+    def __init__(self, channel, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if channel == Channel.EBAY:
+            self.fields["client_id"].label = "App ID (Client ID)"
+            self.fields["client_secret"].label = "Cert ID (Client Secret)"
+            self.fields["runame"] = forms.RegexField(
+                r"^[A-Za-z0-9_.-]+\Z", max_length=200, required=False, label="RuName",
+                help_text="Use the eBay redirect URL name for this keyset.",
+            )
+        else:
+            self.fields["client_id"].label = "API keystring"
+            self.fields["client_secret"].label = "Shared secret"
+
+
+class MarketplaceEnvironmentForm(forms.Form):
+    environment = forms.ChoiceField(choices=SellerEnvironment.choices)
 
 
 def usd(required=True):

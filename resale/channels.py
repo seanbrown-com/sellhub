@@ -1,10 +1,9 @@
 import re
 from urllib.parse import urlsplit, urlunsplit
 
-from django.conf import settings
 from django.core.exceptions import ValidationError
 
-from .models import Channel
+from .models import Channel, MarketplaceEnvironment, SellerEnvironment
 
 DIRECT = {Channel.EBAY, Channel.REVERB, Channel.ETSY}
 ASSISTED = {
@@ -32,8 +31,11 @@ def assisted_listing(channel, url):
     return match.group(1), cleaned
 
 
-def publish_environment(channel):
-    return {Channel.EBAY: settings.EBAY_ENV, Channel.REVERB: settings.REVERB_ENV}.get(channel, "production")
+def publish_environment(channel, owner_id):
+    if channel in {Channel.EBAY, Channel.REVERB}:
+        choice = MarketplaceEnvironment.objects.filter(owner_id=owner_id, channel=channel)
+        return choice.values_list("environment", flat=True).first() or SellerEnvironment.SANDBOX
+    return SellerEnvironment.PRODUCTION
 
 
 def seller_dashboard(listing):
