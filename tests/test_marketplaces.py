@@ -7,7 +7,7 @@ from django.utils import timezone
 from resale.credentials import access_token, connect
 from resale.drafts import DraftForm
 from resale.inbox import rows, save_inbox
-from resale.models import Channel, Item, Listing, ListingDraft, ListingState, Operation, OperationKind, Sale
+from resale.models import Channel, Connection, Item, Listing, ListingDraft, ListingState, Operation, OperationKind, Sale
 from resale.operations import approve_publish, mark_sold
 from resale.providers.base import ProviderError
 from resale.tasks import run_operation
@@ -244,6 +244,31 @@ def test_queued_publish_canceled_by_sale(priced, encryption, monkeypatch):
     assert op.state == "canceled"
     listing.refresh_from_db()
     assert listing.state == "canceled"
+
+
+def test_reverb_connection_from_settings(owner_client, owner, encryption, settings, monkeypatch):
+    settings.REVERB_ENV = "production"
+
+    def handler(req):
+        assert req.method == "GET" and req.url.host == "api.reverb.com"
+        assert req.headers["Authorization"] == "Bearer provider-secret"
+        if req.url.path == "/api/my/account":
+            return response({"id": 999})
+        if req.url.path == "/api/shop":
+            return response({"id": 123, "slug": "test-music"})
+        assert req.url.path == "/api/my/listings"
+        return response({"listings": []})
+
+    mocked_http(monkeypatch, handler)
+    result = owner_client.post(reverse("reverb_connect"), {
+        "shop_id": "123", "shop_slug": "test-music", "token": "provider-secret",
+    }, follow=True)
+
+    assert result.redirect_chain == [(reverse("connections"), 302)]
+    assert b"Reverb seller shop verified and connected." in result.content
+    connection = Connection.objects.get(owner=owner, channel=Channel.REVERB, enabled=True)
+    assert connection.account == "123" and connection.environment == "production"
+    assert access_token(connection) == "provider-secret"
 
 
 def test_reverb_ownership_draft_publish_and_verified_end(priced, encryption, settings, monkeypatch):

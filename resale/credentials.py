@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
@@ -91,7 +92,7 @@ def store_tokens(connection, token_data, *, previous=None):
 
 @transaction.atomic
 def connect(owner, channel, environment, account, token_data, scopes, defaults=None):
-    type(owner).objects.select_for_update().get(pk=owner.pk)
+    get_user_model().objects.select_for_update().get(pk=owner.pk)
     Connection.objects.filter(owner=owner, channel=channel, enabled=True).exclude(
         account=account, environment=environment).update(enabled=False)
     connection, _ = Connection.objects.get_or_create(owner=owner, channel=channel, environment=environment,
