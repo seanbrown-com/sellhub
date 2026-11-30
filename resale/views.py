@@ -33,7 +33,9 @@ from .models import (
     LoginWindow, Operation, OperationKind, OperationState, Photo, PriceSnapshot, Sale, Tag, Thread,
 )
 from .operations import IN_PROGRESS, approve_publish, confirm_ended, end_job, enqueue, mark_sold, refresh_item, register_assisted
-from .pricing import has_photo_identity, profile_for, provisional_ranges, update_evidence
+from .pricing import (
+    ACTIVE_LOW_STRATEGY, has_photo_identity, initialize_listing_prices, profile_for, provisional_ranges, update_evidence,
+)
 from .providers.base import ProviderError
 from .recognition import review_suggestions
 from .tasks import notify_worker
@@ -156,13 +158,16 @@ def pricing_context(item, analysis):
     research = item.operations.filter(kind=OperationKind.RESEARCH, revision=item.revision).order_by("-created_at").first()
     buckets = [(kind, label, snapshot.comparables.filter(kind=kind).order_by("-retrieved_at"),
                 snapshot.evidence.get(kind)) for kind, label in ComparableKind.choices] if snapshot else []
+    strategy = snapshot.strategy if snapshot else ""
+    automatic_price = snapshot.ask if strategy == ACTIVE_LOW_STRATEGY else None
     return {
         "item": item, "pricing_visible": bool(item.approved_at or analysis),
         "can_research": bool(item.approved_at or (analysis and has_photo_identity(profile))),
         "research_job": research, "research_working": bool(research and research.state in IN_PROGRESS),
         "snapshot": snapshot, "buckets": buckets, "provisional_ranges": provisional_ranges(snapshot),
+        "automatic_price": automatic_price,
         "price_form": PriceForm(initial={"revision": item.revision, "ask": item.ask, "floor": item.floor,
-            "strategy": snapshot.strategy if snapshot and snapshot.strategy else "manual"}),
+            "strategy": strategy if strategy and strategy != ACTIVE_LOW_STRATEGY else "manual"}),
         "comp_form": ComparableForm(),
     }
 
@@ -312,6 +317,8 @@ def confirm_details(request, item):
             if previous_snapshot and previous_snapshot.research_profile == profile:
                 previous_snapshot.revision = item.revision
                 previous_snapshot.save(update_fields=["revision"])
+                initialize_listing_prices(item, previous_snapshot, previous_snapshot.comparables.order_by("pk"))
+                refresh_item(item)
             elif not carried and has_photo_identity(profile):
                 enqueue(item.owner, OperationKind.RESEARCH, f"confirmed-prices:{item.pk}:{item.revision}",
                         item=item, payload={"profile": profile})

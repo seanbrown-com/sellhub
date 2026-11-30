@@ -19,7 +19,9 @@ from .operations import (
     Freeze, IN_PROGRESS, MAX_ATTEMPTS, Superseded, assert_lease, claim, due, enqueue, finish, guard,
     locked, remember_id,
 )
-from .pricing import collect, has_photo_identity, profile_for, update_evidence
+from .pricing import (
+    ACTIVE_LOW_STRATEGY, collect, has_photo_identity, initialize_listing_prices, profile_for, update_evidence,
+)
 from .providers.base import Observation, ProviderError
 from .providers.ebay import Ebay
 from .providers.etsy import Etsy
@@ -150,6 +152,10 @@ def item_task(op):
         snapshot, _ = PriceSnapshot.objects.get_or_create(item=item, revision=current.revision)
         if snapshot.research_profile and snapshot.research_profile != profile:
             snapshot.comparables.exclude(provider="owner").delete()
+            if not item.approved_at and snapshot.strategy == ACTIVE_LOW_STRATEGY:
+                snapshot.ask = snapshot.floor = None
+                snapshot.strategy = ""
+        retrieved = []
         for data in records:
             key = {field: data.pop(field) for field in ("provider", "source_id")}
             comparable, created = Comparable.objects.get_or_create(snapshot=snapshot, **key, defaults=data)
@@ -159,12 +165,14 @@ def item_task(op):
                 comparable.included = comparable.reviewed = False
                 comparable.retrieved_at = timezone.now()
                 comparable.save()
+            retrieved.append(comparable)
         update_evidence(snapshot)
         snapshot.research_notes = notes
         snapshot.research_profile = profile
-        snapshot.save(update_fields=["research_notes", "research_profile", "updated_at"])
+        snapshot.save(update_fields=["research_notes", "research_profile", "ask", "floor", "strategy", "updated_at"])
         if not completed:
             return finish(op, OperationState.FAILED, "No pricing source completed this search.")
+        initialize_listing_prices(item, snapshot, retrieved)
         message = ("Price search complete. Review the linked listings." if records
                    else "Price search complete. No usable comparable prices were found.")
         finish(op, OperationState.VERIFIED, message)

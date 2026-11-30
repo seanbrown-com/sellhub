@@ -6,7 +6,8 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.utils.dateparse import parse_datetime
 
-from .models import ComparableKind, ItemKind
+from .inventory import audit
+from .models import ComparableKind, ItemKind, Listing
 from .openai_config import api_key_for, has_api_key
 from .providers import comparable_web
 from .providers.base import ProviderError, public_link, request
@@ -88,6 +89,8 @@ class EbayBrowsePricing:
 IDENTITY_FIELDS = ("brand", "model", "part_number", "variant", "size")
 PRICE_LABELS = {ComparableKind.SALE: "Confirmed sales", ComparableKind.SOLD: "Displayed sold prices",
                 ComparableKind.ASK: "Active asking prices"}
+ACTIVE_LOW_STRATEGY = "active_low"
+NONCOMPARABLE = re.compile(r"\b(lot|bundle|broken|parts only|for parts|not working|untested)\b")
 
 
 def profile_for(values):
@@ -112,7 +115,7 @@ def contains(text, part):
 def identity_match(title, currency, facts):
     if currency != "USD":
         return "Currency differs from USD. No conversion applied."
-    if re.search(r"\b(lot|bundle|broken|parts only|for parts|not working|untested)\b", normalize(title)):
+    if NONCOMPARABLE.search(normalize(title)):
         return "Possible lot, bundle, or item without verified working condition."
     identifiers = [facts.get(key) for key in ("model", "part_number") if facts.get(key)]
     if not identifiers or not any(contains(title, value) for value in identifiers):
@@ -203,17 +206,49 @@ def listing_key(url):
     return (parsed.hostname or "").removeprefix("www."), parsed.path.rstrip("/")
 
 
+def matching_prices(snapshot, comparables, kinds):
+    groups = {kind: {} for kind in kinds}
+    facts = snapshot.research_profile["facts"]
+    for comp in comparables:
+        if (comp.kind in groups and comp.amount > 0 and comp.provider != "owner"
+                and (not comp.reviewed or comp.included) and not NONCOMPARABLE.search(normalize(comp.condition))
+                and not identity_match(comp.title, comp.currency, facts)):
+            groups[comp.kind].setdefault(listing_key(comp.url), comp.amount)
+    return groups
+
+
 def provisional_ranges(snapshot):
     if not snapshot or not snapshot.research_profile:
         return []
-    groups = {kind: {} for kind in PRICE_LABELS}
-    facts = snapshot.research_profile["facts"]
-    candidates = snapshot.comparables.exclude(reviewed=True, included=False).order_by("pk")
-    for comp in candidates:
-        if comp.kind in groups and comp.provider != "owner" and not identity_match(comp.title, comp.currency, facts):
-            groups[comp.kind].setdefault(listing_key(comp.url), comp.amount)
+    groups = matching_prices(snapshot, snapshot.comparables.order_by("pk"), PRICE_LABELS)
     return [{"label": PRICE_LABELS[kind], "count": len(prices), "low": min(prices.values()), "high": max(prices.values())}
             for kind, prices in groups.items() if len(prices) >= 2]
+
+
+def initialize_listing_prices(item, snapshot, comparables):
+    """Set initial prices under the item lock. Unconfirmed items keep the proposed prices on their snapshot."""
+    if (item.frozen or item.revision != snapshot.revision or not snapshot.research_profile
+            or item.ask is not None or item.floor is not None
+            or item.listings.exclude(state__in=Listing.CLOSED).exists()):
+        return
+    if snapshot.strategy == ACTIVE_LOW_STRATEGY:
+        if not item.approved_at or not snapshot.ask or snapshot.ask != snapshot.floor:
+            return
+    else:
+        if snapshot.ask is not None or snapshot.floor is not None:
+            return
+        asks = matching_prices(snapshot, comparables, [ComparableKind.ASK])[ComparableKind.ASK]
+        if not asks:
+            return
+        snapshot.ask = snapshot.floor = min(asks.values())
+        snapshot.strategy = ACTIVE_LOW_STRATEGY
+        snapshot.save(update_fields=["ask", "floor", "strategy", "updated_at"])
+    if item.approved_at:
+        item.ask, item.floor = snapshot.ask, snapshot.floor
+        item.version += 1
+        item.save(update_fields=["ask", "floor", "version", "updated_at"])
+        audit(item, "Ask and floor set from active asking prices", source="system", price=str(item.ask),
+              revision=item.revision)
 
 
 def update_evidence(snapshot):

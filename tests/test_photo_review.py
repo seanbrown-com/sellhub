@@ -4,8 +4,9 @@ from decimal import Decimal
 import httpx
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 
-from resale.models import Analysis, Item, OperationKind
+from resale.models import Analysis, Item, OperationKind, PriceSnapshot
 from resale.pricing import identity_match
 from resale.providers.comparable_web import cited_rows
 from resale.tasks import run_operation
@@ -87,10 +88,12 @@ def test_photo_job_opens_review_and_linked_range_carries_into_confirmation(owner
     assert snapshot.comparables.count() == 3
     assert not snapshot.comparables.filter(included=True).exists()
     assert snapshot.evidence == {}
+    assert snapshot.ask == snapshot.floor == Decimal("19.99")
     panel = owner_client.get(reverse("pricing_panel", args=[item.pk]))
     assert b"19.99" in panel.content and b"27.50" in panel.content
     assert b"Preliminary range from 2 listings" in panel.content and b"999" not in panel.content
     assert b"OpenAI Web Search" in panel.content
+    assert b"Starting ask and floor are both $19.99" in panel.content
 
     values = {key: value for key, value in initial.items() if value is not None}
     values.update(confirmed="yes", tested="unknown")
@@ -98,9 +101,12 @@ def test_photo_job_opens_review_and_linked_range_carries_into_confirmation(owner
     item.refresh_from_db()
     snapshot.refresh_from_db()
     assert item.approved_at and snapshot.revision == item.revision
-    assert item.cost is None and item.ask is None and item.facts["tested"] == "unknown"
+    assert item.cost is None and item.facts["tested"] == "unknown"
+    assert item.ask == item.floor == Decimal("19.99")
     assert item.price_snapshots.get().comparables.filter(amount=Decimal("19.99")).exists()
-    assert b"Save USD ask and floor" in owner_client.get(details).content
+    pricing = owner_client.get(details)
+    assert pricing.context["price_form"].initial["ask"] == pricing.context["price_form"].initial["floor"] == Decimal("19.99")
+    assert b"Save USD ask and floor" in pricing.content
 
 
 def test_existing_analysis_can_request_prices_without_reanalyzing(owner_client, owner, settings):
@@ -187,3 +193,31 @@ def test_price_search_distinguishes_no_matches_from_provider_rejection(
     else:
         assert job.state == "failed" and "rejected web search for the configured model" in notes
         assert "No usable comparable prices" not in notes
+
+
+@pytest.mark.parametrize("prices_saved", [False, True])
+def test_single_active_ask_fills_empty_prices_without_using_parts_only_listings(
+        prices_saved, owner_client, owner, settings, monkeypatch):
+    settings.OPENAI_API_KEY = "initial-prices-test-key"
+    item = Item.objects.create(owner=owner, title="WD10EZEX hard drive", approved_at=timezone.now(),
+                               facts={"brand": "Western Digital", "model": "WD10EZEX", "variant": "1 TB"})
+    expected_ask, expected_floor = Decimal("19.99"), Decimal("19.99")
+    if prices_saved:
+        expected_ask, expected_floor = Decimal("29.99"), Decimal("23.00")
+        item.ask, item.floor = expected_ask, expected_floor
+        item.save(update_fields=["ask", "floor"])
+        PriceSnapshot.objects.create(item=item, revision=item.revision, ask=item.ask, floor=item.floor, strategy="manual")
+
+    result = web_result()
+    block = result["output"][1]["content"][0]
+    first, _, _, parts_only = block["text"].splitlines()
+    block["text"] = "\n".join([first, parts_only.replace("1TB for parts", "1TB drive")])
+    monkeypatch.setattr("resale.providers.comparable_web.request", lambda *args, **kwargs: result)
+    owner_client.post(reverse("research", args=[item.pk]))
+    run_operation.apply(args=[str(item.operations.get().pk)], throw=True)
+
+    item.refresh_from_db()
+    snapshot = item.price_snapshots.get()
+    assert (item.ask, item.floor) == (expected_ask, expected_floor)
+    assert (snapshot.ask, snapshot.floor) == (expected_ask, expected_floor)
+    assert snapshot.strategy == ("manual" if prices_saved else "active_low")
