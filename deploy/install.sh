@@ -119,12 +119,12 @@ fi
 
 services=$(compose config --services)
 printf '%s\n' "$services" | grep -qx proxy || fail "The existing configuration must enable deploy/compose.https.yaml. See docs/DEPLOYMENT.md."
-compose up -d --build --wait --wait-timeout 180
+compose up -d --build --wait --wait-timeout 180 < /dev/null
 verify_https
 has_owner=$(compose exec -T web python manage.py shell --verbosity 0 -c '
 from django.contrib.auth import get_user_model
 print("yes" if any(user.has_usable_password() for user in get_user_model().objects.filter(is_active=True)) else "no")
-')
+' < /dev/null)
 if [ "$has_owner" != yes ]; then
     if [ "$interactive" -eq 1 ]; then
         answer=$(ask "Create the Sell Hub owner account (Y/n)?" "Y")

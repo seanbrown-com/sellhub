@@ -71,9 +71,9 @@ verify_https() (
     if ! printf '%s\n' "$services" | grep -qx proxy; then
         return 0
     fi
-    hostname=$(compose exec -T proxy printenv SELLHUB_HOSTNAME)
-    origin=$(compose exec -T proxy printenv SELLHUB_PUBLIC_URL)
-    tls=$(compose exec -T proxy printenv SELLHUB_TLS_DIRECTIVE)
+    hostname=$(compose exec -T proxy printenv SELLHUB_HOSTNAME < /dev/null)
+    origin=$(compose exec -T proxy printenv SELLHUB_PUBLIC_URL < /dev/null)
+    tls=$(compose exec -T proxy printenv SELLHUB_TLS_DIRECTIVE < /dev/null)
     binding=$(compose port proxy 443)
     port=${binding##*:}
     ca=$(mktemp)
@@ -82,7 +82,7 @@ verify_https() (
     for attempt in $(seq 1 30); do
         set -- --noproxy '*' --fail --silent --max-time 3 --resolve "$hostname:$port:127.0.0.1"
         if [ "$tls" = "tls internal" ]; then
-            if ! compose exec -T proxy cat /data/caddy/pki/authorities/local/root.crt > "$ca" 2>/dev/null; then
+            if ! compose exec -T proxy cat /data/caddy/pki/authorities/local/root.crt < /dev/null > "$ca" 2>/dev/null; then
                 sleep 2
                 continue
             fi
