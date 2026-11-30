@@ -1,0 +1,20 @@
+{
+    auto_https disable_redirects
+    log default {
+        exclude http.log.access http.log.error
+    }
+}
+
+http://{$SELLHUB_HOSTNAME} {
+    redir {$SELLHUB_PUBLIC_URL}{uri} 308
+}
+
+https://{$SELLHUB_HOSTNAME} {
+    {$SELLHUB_TLS_DIRECTIVE}
+
+    request_body {
+        max_size 136314880
+    }
+
+    reverse_proxy web:8000
+}

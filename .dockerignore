@@ -10,3 +10,4 @@ backups
 .pytest_cache
 docs/screenshots
 .sellhub-dev-secret*
+.sellhub-maintenance-lock

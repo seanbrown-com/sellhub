@@ -1,38 +1,28 @@
 #!/bin/sh
 set -eu
 umask 077
+. "$(dirname -- "$0")/common.sh"
 
-output=${1:-backups}
-mkdir -p "$output"
-lock="$output/.backup-lock"
-mkdir "$lock"
-stamp=$(date -u +%Y%m%dT%H%M%SZ)
-snapshot=$(mktemp -d "$output/.backup.XXXXXXXX")
-restart() {
+check_compose
+take_maintenance_lock
+services=
+finish_backup() {
     result=$?
     trap - EXIT
-    if [ "${paused:-0}" = 1 ] && ! docker compose start worker web; then
-        result=1
+    if [ -n "$services" ]; then
+        # These words come from the fixed list in running_app_services.
+        if ! compose start $services; then
+            result=1
+        fi
     fi
-    rmdir "$lock"
+    release_maintenance_lock
     exit "$result"
 }
-trap 'restart' EXIT
+trap finish_backup EXIT
 trap 'exit 1' HUP INT TERM
 
-# Quiesce the only writers so database rows and media files represent one point in time.
-paused=1
-docker compose stop web worker
-docker compose exec -T db sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' > "$snapshot/db.dump"
-docker compose run --rm --no-deps -T web tar -C /srv/media -czf - . > "$snapshot/media.tgz"
-docker compose exec -T db pg_restore --list < "$snapshot/db.dump" > /dev/null
-tar -tzf "$snapshot/media.tgz" > /dev/null
-(
-    cd "$snapshot"
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum db.dump media.tgz > SHA256SUMS
-    else
-        shasum -a 256 db.dump media.tgz > SHA256SUMS
-    fi
-)
-mv "$snapshot" "$output/$stamp"
+services=$(running_app_services)
+if [ -n "$services" ]; then
+    compose stop $services
+fi
+backup_quiesced "${1:-backups}"
