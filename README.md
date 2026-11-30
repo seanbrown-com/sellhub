@@ -3,6 +3,7 @@
 A self-hosted Django inventory and resale manager. Start with photos, confirm item facts, review linked pricing evidence and publish approved listings. Mark an item sold once to start withdrawals and track the marketplace checks that remain.
 
 - [Proxmox and Docker Compose setup](docs/DEPLOYMENT.md)
+- [Release checklist](docs/RELEASE_CHECKLIST.md)
 - [Marketplace setup and verification](docs/MARKETPLACES.md)
 - [Sell Hub feature parity](docs/SELLHUB_PORT_MATRIX.md)
 - [Reference code and versions](docs/REFERENCE_CODE_MAP.md)
