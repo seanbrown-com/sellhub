@@ -26,6 +26,24 @@ document.addEventListener("click", async (event) => {
   }
 });
 
+const ebayForm = document.querySelector("[data-ebay-settings]");
+if (ebayForm) {
+  const keysets = JSON.parse(document.getElementById("ebay-keysets").textContent);
+  const { environment, credentials_environment, client_id, client_secret, runame } = ebayForm.elements;
+  const savedStatus = ebayForm.querySelector("[data-ebay-saved]");
+  const connectForm = document.querySelector("[data-ebay-connect]");
+
+  environment.addEventListener("change", () => {
+    const keyset = keysets[environment.value];
+    client_id.value = keyset.client_id;
+    client_secret.value = "";
+    runame.value = keyset.runame;
+    credentials_environment.value = environment.value;
+    savedStatus.hidden = !keyset.saved;
+    if (connectForm) connectForm.hidden = environment.value !== ebayForm.dataset.activeEnvironment;
+  });
+}
+
 const openaiForm = document.querySelector("[data-openai-verify-url]");
 if (openaiForm) {
   const { api_key: key, model, verification, csrfmiddlewaretoken } = openaiForm.elements;

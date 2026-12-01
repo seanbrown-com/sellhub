@@ -87,8 +87,11 @@ def test_app_credentials_are_encrypted_and_scoped_to_owner(owner, django_user_mo
     settings.EBAY_CLIENT_ID = "legacy-app-id"
     settings.EBAY_CLIENT_SECRET = "legacy-app-secret"
     settings.EBAY_RUNAME = "legacy-runame"
-    url = reverse("save_marketplace_oauth", args=[Channel.EBAY, "sandbox"])
-    data = {"client_id": "sandbox-app", "client_secret": "sandbox-secret", "runame": "sandbox-runame"}
+    url = reverse("save_ebay_settings")
+    data = {
+        "environment": "sandbox", "credentials_environment": "sandbox",
+        "client_id": "sandbox-app", "client_secret": "sandbox-secret", "runame": "sandbox-runame",
+    }
     assert Client().post(url, data).status_code == 302
     browser = Client(enforce_csrf_checks=True)
     browser.force_login(owner)
@@ -106,21 +109,40 @@ def test_app_credentials_are_encrypted_and_scoped_to_owner(owner, django_user_mo
     browser.post(url, {**data, "client_id": "new-app", "client_secret": ""})
     config.refresh_from_db()
     assert config.client_id == "sandbox-app"
+    page = browser.post(url, {**data, "environment": "production"}, follow=True)
+    assert b"Choose the environment again to load its credential fields." in page.content
     with pytest.raises(ProviderError, match="Save the eBay US app credentials"):
         application_credentials(owner.pk, Channel.EBAY, "production")
+    assert publish_environment(Channel.EBAY, owner.pk) == "sandbox"
+
+    production = {**data, "environment": "production", "credentials_environment": "production",
+                  "client_id": "production-app", "runame": "production-runame"}
+    page = browser.post(url, {**production, "client_secret": ""}, follow=True)
+    assert b"Enter the secret for this app ID." in page.content
+    assert publish_environment(Channel.EBAY, owner.pk) == "sandbox"
+    page = browser.post(url, {**production, "client_secret": "production-secret"}, follow=True)
+    assert b"eBay US settings saved for Production." in page.content
+    assert b"production-secret" not in page.content and b"sandbox-secret" not in page.content
+    assert publish_environment(Channel.EBAY, owner.pk) == "production"
+    assert application_credentials(owner.pk, Channel.EBAY, "sandbox").client_secret == "sandbox-secret"
+    assert application_credentials(owner.pk, Channel.EBAY, "production").client_secret == "production-secret"
     other = django_user_model.objects.create_user("other-owner")
     browser.force_login(other)
-    assert b"sandbox-app" not in browser.get(reverse("connections")).content
+    page = browser.get(reverse("connections"))
+    assert b"sandbox-app" not in page.content and b"production-app" not in page.content
 
 
 @pytest.mark.parametrize("channel", [Channel.EBAY, Channel.ETSY])
 def test_oauth_and_refresh_use_saved_app_credentials(channel, owner_client, owner, encryption, settings, monkeypatch):
     settings.PUBLIC_BASE_URL = "https://resale.example.com"
-    app_url = reverse("save_marketplace_oauth", args=[channel, "production"])
     app = {"client_id": "app-key", "client_secret": "app-secret", "runame": "app-runame"}
-    assert owner_client.post(app_url, app).status_code == 302
     if channel == Channel.EBAY:
-        owner_client.post(reverse("save_marketplace_environment", args=[channel]), {"environment": "production"})
+        app_url = reverse("save_ebay_settings")
+        data = {**app, "environment": "production", "credentials_environment": "production"}
+    else:
+        app_url = reverse("save_marketplace_oauth", args=[channel, "production"])
+        data = app
+    assert owner_client.post(app_url, data).status_code == 302
     start = owner_client.post(reverse("oauth_start", args=[channel]))
     callback = reverse("oauth_callback", args=[channel])
     redirect = urlsplit(start["Location"])
@@ -168,7 +190,7 @@ def test_oauth_and_refresh_use_saved_app_credentials(channel, owner_client, owne
     connection.save(update_fields=["expires_at"])
     assert access_token(connection) == "refreshed-access"
     assert grants == ["authorization_code", "refresh_token"]
-    owner_client.post(app_url, {**app, "client_id": "different-app"})
+    owner_client.post(app_url, {**data, "client_id": "different-app"})
     connection.expires_at = timezone.now()
     connection.save(update_fields=["expires_at"])
     with pytest.raises(ProviderError, match="Reconnect the seller account"):

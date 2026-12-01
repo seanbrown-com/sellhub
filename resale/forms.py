@@ -54,6 +54,23 @@ class MarketplaceEnvironmentForm(forms.Form):
     environment = forms.ChoiceField(choices=SellerEnvironment.choices)
 
 
+class EbaySettingsForm(MarketplaceOAuthForm):
+    environment = forms.ChoiceField(choices=SellerEnvironment.choices)
+    credentials_environment = forms.ChoiceField(choices=SellerEnvironment.choices, widget=forms.HiddenInput)
+    field_order = ["environment"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(Channel.EBAY, *args, **kwargs)
+
+    def clean(self):
+        values = super().clean()
+        environment = values.get("environment")
+        loaded_environment = values.get("credentials_environment")
+        if environment and loaded_environment and environment != loaded_environment:
+            raise forms.ValidationError("Choose the environment again to load its credential fields.")
+        return values
+
+
 def usd(required=True):
     return forms.DecimalField(min_value=Decimal("0.01"), max_digits=12, decimal_places=2, required=required)
 

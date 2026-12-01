@@ -27,8 +27,8 @@ from . import credentials, marketplace_config, openai_config
 from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
 from .drafts import DraftForm, eligibility, make_drafts, master
 from .forms import (
-    AssistedForm, ComparableForm, FactsForm, MarketplaceEnvironmentForm, MarketplaceOAuthForm, OpenAIConfigForm,
-    OpenAIKeyForm, PhotoMetaForm, PriceForm, SaleForm,
+    AssistedForm, ComparableForm, EbaySettingsForm, FactsForm, MarketplaceEnvironmentForm, MarketplaceOAuthForm,
+    OpenAIConfigForm, OpenAIKeyForm, PhotoMetaForm, PriceForm, SaleForm,
 )
 from .inventory import audit, check_edit, delete_photo_file, invalidate, review_values, store_photos
 from .media import DELIVERY_AGE, SALT
@@ -645,19 +645,50 @@ def connections(request):
     owner_id = request.user.pk
     ebay_env = publish_environment(Channel.EBAY, owner_id)
     reverb_env = publish_environment(Channel.REVERB, owner_id)
-    ebay_apps = [oauth_panel(owner_id, Channel.EBAY, environment) for environment in SellerEnvironment.values]
+    ebay_keysets = {}
+    for environment in SellerEnvironment.values:
+        config = marketplace_config.configuration_for(owner_id, Channel.EBAY, environment)
+        ebay_keysets[environment] = {
+            "client_id": config.client_id, "runame": config.runame,
+            "saved": bool(config.client_id and config.encrypted_client_secret),
+        }
+    ebay_app = ebay_keysets[ebay_env]
     return render(request, "resale/connections.html", {
         "connections": [(row, DefaultsForm(row.channel, initial=row.defaults)) for row in rows],
-        "ebay_apps": ebay_apps, "ebay_env": ebay_env,
-        "ebay_environment_form": MarketplaceEnvironmentForm(initial={"environment": ebay_env}, auto_id="id_ebay_%s"),
+        "ebay_app": ebay_app, "ebay_env": ebay_env, "ebay_keysets": ebay_keysets,
+        "ebay_callback": credentials.oauth_callback_url(Channel.EBAY),
+        "ebay_form": EbaySettingsForm(initial={
+            "environment": ebay_env, "credentials_environment": ebay_env,
+            "client_id": ebay_app["client_id"], "runame": ebay_app["runame"],
+        }, auto_id="id_ebay_%s"),
         "etsy_app": oauth_panel(owner_id, Channel.ETSY, SellerEnvironment.PRODUCTION),
-        "reverb_form": ReverbConnectionForm(), "reverb_env": reverb_env,
+        "reverb_form": ReverbConnectionForm(),
         "reverb_environment_form": MarketplaceEnvironmentForm(initial={"environment": reverb_env}, auto_id="id_reverb_%s"),
         "openai_form": ai_form,
         "openai_key_saved": ai_key_saved,
         "openai_environment_key": openai_config.using_environment_key(ai_config),
         "openai_paused": ai_config.daily_limit <= 0,
     })
+
+
+@require_POST
+@sensitive_post_parameters("client_secret")
+@sensitive_variables("values")
+def save_ebay_settings(request):
+    try:
+        values = form_values(EbaySettingsForm(request.POST))
+        environment = values.pop("environment")
+        values.pop("credentials_environment")
+        with transaction.atomic():
+            marketplace_config.save_application(request.user.pk, Channel.EBAY, environment, **values)
+            marketplace_config.select_environment(request.user.pk, Channel.EBAY, environment)
+        messages.success(request, f"eBay US settings saved for {SellerEnvironment(environment).label}.")
+    except ValidationError as error:
+        for message in error.messages:
+            messages.error(request, message)
+    except ProviderError as error:
+        messages.error(request, str(error))
+    return redirect(reverse("connections") + "#ebay")
 
 
 @require_POST

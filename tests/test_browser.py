@@ -17,6 +17,59 @@ from tests.test_marketplaces import ebay_network, mocked_http
 
 
 @pytest.mark.django_db(transaction=True)
+def test_ebay_settings_switch_the_single_credential_form(live_server, owner, settings):
+    playwright = pytest.importorskip("playwright.sync_api")
+    settings.MARKETPLACE_KEYS = [Fernet.generate_key().decode()]
+    for environment in ("sandbox", "production"):
+        save_application(owner.pk, "ebay", environment, client_id=f"{environment}-app",
+                         client_secret=f"{environment}-secret", runame=f"{environment}-runame")
+
+    with playwright.sync_playwright() as tools:
+        engine = getattr(tools, os.getenv("SELLHUB_BROWSER", "chromium"))
+        browser = engine.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+        page = browser.new_page()
+        page.goto(live_server.url + reverse("login"))
+        page.get_by_label("Username").fill(owner.username)
+        page.get_by_label("Password").fill("test-only-book-rose")
+        page.get_by_role("button", name="Sign in").click()
+        page.get_by_role("link", name="Settings", exact=True).click()
+
+        ebay = page.locator("#ebay")
+        environment = ebay.get_by_label("Environment")
+        client_id = ebay.get_by_label("App ID (Client ID)")
+        runame = ebay.get_by_label("RuName")
+        secret = ebay.get_by_label("Cert ID (Client Secret)")
+        connect_button = ebay.get_by_role("button", name="Connect eBay")
+        save_button = ebay.get_by_role("button", name="Save eBay settings")
+        playwright.expect(client_id).to_have_count(1)
+        playwright.expect(ebay.locator("h2 + p")).to_have_text("Seller OAuth")
+        playwright.expect(page.locator("#reverb h2 + p")).to_have_text("Personal access token")
+        playwright.expect(environment).to_have_value("sandbox")
+        playwright.expect(client_id).to_have_value("sandbox-app")
+        playwright.expect(connect_button).to_be_visible()
+
+        secret.fill("unsaved-secret")
+        environment.select_option("production")
+        playwright.expect(client_id).to_have_value("production-app")
+        playwright.expect(runame).to_have_value("production-runame")
+        playwright.expect(secret).to_have_value("")
+        playwright.expect(connect_button).to_be_hidden()
+        save_button.click()
+        playwright.expect(page.get_by_text("eBay US settings saved for Production.")).to_be_visible()
+        playwright.expect(environment).to_have_value("production")
+        playwright.expect(connect_button).to_be_visible()
+
+        environment.select_option("sandbox")
+        playwright.expect(client_id).to_have_value("sandbox-app")
+        playwright.expect(runame).to_have_value("sandbox-runame")
+        save_button.click()
+        playwright.expect(page.get_by_text("eBay US settings saved for Sandbox.")).to_be_visible()
+        playwright.expect(environment).to_have_value("sandbox")
+        playwright.expect(connect_button).to_be_visible()
+        browser.close()
+
+
+@pytest.mark.django_db(transaction=True)
 def test_phone_photo_to_assisted_and_mock_ebay_sale(live_server, owner, settings, monkeypatch):
     playwright = pytest.importorskip("playwright.sync_api")
     engine = os.getenv("SELLHUB_BROWSER", "chromium")
