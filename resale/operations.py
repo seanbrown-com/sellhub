@@ -22,9 +22,10 @@ MAX_ATTEMPTS = 6
 LEASE = timedelta(seconds=300)
 
 
-def enqueue(owner, kind, key, *, item=None, listing=None, sale=None, payload=None, manual=False):
+def enqueue(owner, kind, key, *, item=None, listing=None, sale=None, workflow_version=None, payload=None, manual=False):
     return Operation.objects.get_or_create(key=key, defaults={
         "owner": owner, "kind": kind, "item": item, "listing": listing, "sale": sale,
+        "workflow_version": workflow_version,
         "revision": item.revision if item else 0, "payload": payload or {},
         "state": OperationState.MANUAL if manual else OperationState.QUEUED,
         "next_at": None if manual else timezone.now(),
@@ -262,12 +263,16 @@ def delay(op):
 
 
 @transaction.atomic
-def finish(op, state, message="", observation=None, listing_state=None):
+def finish(op, state, message="", observation=None, listing_state=None, *, result=None):
     item, current = locked(op.pk)
     assert_lease(current, op)
     current.state, current.message, current.lease, current.lease_until = state, message[:300], None, None
     current.next_at = delay(op) if state == OperationState.PENDING else None
-    current.save(update_fields=["state", "message", "lease", "lease_until", "next_at"])
+    fields = ["state", "message", "lease", "lease_until", "next_at"]
+    if result is not None:
+        current.payload = {**current.payload, "result": result}
+        fields.append("payload")
+    current.save(update_fields=fields)
     if current.listing_id:
         listing = Listing.objects.get(pk=current.listing_id)
         if observation:

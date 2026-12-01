@@ -27,6 +27,7 @@ from .providers.ebay import Ebay
 from .providers.etsy import Etsy
 from .providers.reverb import Reverb
 from .recognition import identify
+from .workflow_demo import run_demo
 from .models import ListingState as LS
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,14 @@ def run_operation(op_id):
                                                     channel=Channel.EBAY)
                 save_inbox(connection, retrieve(connection, access_token(connection)))
                 finish(op, OperationState.VERIFIED, "eBay inbox refreshed.")
+            elif op.kind == OperationKind.WORKFLOW_TEST:
+                version = op.workflow_version
+                if not version or version.definition.owner_id != op.owner_id or op.item_id:
+                    raise ProviderError("The browser workflow test could not be authorized.")
+                passed, steps = run_demo(version, op.payload.get("fixture"))
+                finish(op, OperationState.VERIFIED if passed else OperationState.FAILED,
+                       "Demo dry run passed. No listing was submitted." if passed else "Demo dry run stopped at a failed step.",
+                       result=steps)
             else:
                 item_task(op)
         except Freeze:

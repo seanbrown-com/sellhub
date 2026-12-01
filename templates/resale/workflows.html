@@ -1,0 +1,21 @@
+{% extends 'base.html' %}
+{% block title %}Marketplace workflows · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'connections' %}">← Settings</a>
+<div class="page-title"><div><h1>Marketplace workflows</h1><p class="muted">Import a workflow and test its field mappings in the demo marketplace.</p></div></div>
+<div class="detail-layout">
+  <section class="panel">
+    <h2>Import workflow JSON</h2>
+    <form method="post" action="{% url 'import_workflow' %}" class="flow">
+      {% csrf_token %}{{ import_form.as_p }}
+      <div><button class="primary">Save workflow draft</button></div>
+    </form>
+  </section>
+  <section class="panel">
+    <h2>Saved workflows</h2>
+    {% for definition in definitions %}
+    <p><a href="{% url 'workflow' definition.pk %}">{{ definition.name }}</a></p>
+    {% empty %}<p>No workflows saved.</p>{% endfor %}
+  </section>
+</div>
+{% endblock %}

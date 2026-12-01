@@ -76,6 +76,7 @@ class OperationKind(models.TextChoices):
     END = "end", "End"
     SYNC = "sync", "Check status"
     INBOX = "inbox", "Refresh eBay inbox"
+    WORKFLOW_TEST = "workflow_test", "Browser workflow dry run"
 
 
 def money(**options):
@@ -283,13 +284,32 @@ class Sale(models.Model):
                                                name="one_confirmed_sale_per_item")]
 
 
+class WorkflowDefinition(models.Model):
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    name = models.CharField(max_length=100)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkflowVersion(models.Model):
+    definition = models.ForeignKey(WorkflowDefinition, on_delete=models.CASCADE, related_name="versions")
+    revision = models.PositiveIntegerField()
+    document = models.JSONField()
+    digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-revision"]
+        constraints = [models.UniqueConstraint(fields=["definition", "revision"], name="unique_workflow_revision")]
+
+
 class Operation(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     item = models.ForeignKey(Item, on_delete=models.SET_NULL, null=True, related_name="operations")
     listing = models.ForeignKey(Listing, on_delete=models.PROTECT, null=True, related_name="operations")
     sale = models.ForeignKey(Sale, on_delete=models.PROTECT, null=True, related_name="operations")
-    kind = models.CharField(max_length=12, choices=OperationKind)
+    workflow_version = models.ForeignKey(WorkflowVersion, on_delete=models.PROTECT, null=True, related_name="runs")
+    kind = models.CharField(max_length=16, choices=OperationKind)
     key = models.CharField(max_length=150, unique=True)
     state = models.CharField(max_length=24, choices=OperationState, default=OperationState.QUEUED)
     revision = models.PositiveIntegerField(default=0)

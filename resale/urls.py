@@ -3,7 +3,7 @@ from django.contrib.auth.views import LogoutView
 from django.urls import path
 from django.views.decorators.http import require_http_methods, require_safe
 
-from . import views
+from . import views, workflow_views
 
 
 def read(view):
@@ -59,4 +59,13 @@ urlpatterns = [
     path("inbox/<int:thread_id>/", read(views.inbox), name="thread"),
     path("inbox/refresh/", mutate(views.refresh_inbox), name="refresh_inbox"),
     path("inventory.csv", read(views.export_inventory), name="export_inventory"),
+    path("workflows/", read(workflow_views.workflows), name="workflows"),
+    path("workflows/import/", mutate(workflow_views.import_workflow), name="import_workflow"),
+    path("workflows/<int:pk>/", read(workflow_views.workflow), name="workflow"),
+    path("workflows/<int:pk>/import/", mutate(workflow_views.import_workflow_version), name="import_workflow_version"),
+    path("workflows/<int:pk>/versions/<int:version_id>/", read(workflow_views.workflow), name="workflow_version"),
+    path("workflows/versions/<int:pk>/bindings/", mutate(workflow_views.save_workflow_bindings),
+         name="save_workflow_bindings"),
+    path("workflows/versions/<int:pk>/test/", mutate(workflow_views.start_workflow_test), name="start_workflow_test"),
+    path("workflows/runs/<uuid:pk>/", read(workflow_views.workflow_run), name="workflow_run"),
 ]

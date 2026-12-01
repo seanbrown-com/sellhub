@@ -2,6 +2,7 @@
 {% block title %}Settings · Sell Hub{% endblock %}
 {% block content %}
 <div class="page-title"><div><h1>Settings</h1><p class="muted">Manage photo recognition, seller accounts, and listing defaults.</p></div></div>
+<p><a class="button" href="{% url 'workflows' %}">Marketplace workflows</a></p>
 <div class="settings-grid">
   <section class="panel" id="ebay"><h2>eBay US</h2><p class="muted">Seller OAuth</p>
     {% if ebay_callback %}<p>Register this as the eBay Auth Accepted URL <code>{{ ebay_callback }}</code></p>{% endif %}

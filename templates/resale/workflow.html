@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+{% block title %}{{ definition.name }} · Marketplace workflows{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'workflows' %}">← Marketplace workflows</a>
+<div class="page-title"><div><h1>{{ definition.name }}</h1><p class="muted">Version {{ version.revision }} · Demo only</p></div></div>
+<div class="detail-layout">
+  <section class="panel flow">
+    <h2>Field mappings</h2>
+    <form method="post" action="{% url 'save_workflow_bindings' version.pk %}" class="flow">
+      {% csrf_token %}{{ binding_form.as_p }}
+      <div><button>Save as new version</button></div>
+    </form>
+    <details><summary>Inspect workflow steps</summary>
+      <ol>{% for step in version.document.steps %}
+        <li><strong>{{ step.id }}</strong> · {{ step.action }}{% if step.locator %} · {{ step.locator.strategy }}: {{ step.locator.value }}{% endif %}</li>
+      {% endfor %}</ol>
+    </details>
+    <details><summary>Import a revised workflow</summary>
+      <form method="post" action="{% url 'import_workflow_version' definition.pk %}" class="flow">
+        {% csrf_token %}{{ document_form.as_p }}
+        <div><button>Import as new version</button></div>
+      </form>
+    </details>
+  </section>
+  <div class="flow">
+    <section class="panel">
+      <h2>Dry run</h2>
+      {% if demo_enabled %}
+      <form method="post" action="{% url 'start_workflow_test' version.pk %}" class="flow">
+        {% csrf_token %}{{ run_form.as_p }}
+        <div><button class="primary">Run dry test</button></div>
+      </form>
+      {% else %}<p>Dry runs are available in local development when the demo runner is enabled.</p>{% endif %}
+      {% for run in runs %}
+      <p><a href="{% url 'workflow_run' run.pk %}">{{ run.created_at|date:"M j, Y H:i:s" }}</a> · {{ run.get_state_display }}</p>
+      {% endfor %}
+    </section>
+    <section class="panel">
+      <h2>Versions</h2>
+      {% for variant in versions %}
+      <p><a href="{% url 'workflow_version' definition.pk variant.pk %}" {% if variant.pk == version.pk %}aria-current="page"{% endif %}>Version {{ variant.revision }}</a>
+        <small class="muted">{{ variant.digest|slice:":12" }}</small></p>
+      {% endfor %}
+    </section>
+  </div>
+</div>
+{% endblock %}
