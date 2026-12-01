@@ -158,7 +158,7 @@ class Analysis(models.Model):
     item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="analyses")
     revision = models.PositiveIntegerField()
     provider = models.CharField(max_length=20, default="openai")
-    model = models.CharField(max_length=80)
+    model = models.TextField()
     photo_hashes = models.JSONField(default=list)
     proposal = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -358,7 +358,7 @@ class ItemRevision(models.Model):
 
 class OpenAIConfig(models.Model):
     owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
-    model = models.CharField(max_length=80)
+    model = models.TextField()
     daily_limit = models.PositiveIntegerField()
     encrypted_api_key = models.TextField(blank=True)
 

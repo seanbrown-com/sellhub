@@ -47,6 +47,7 @@ urlpatterns = [
     path("jobs/<uuid:operation_id>/", read(views.job), name="job"),
     path("connections/", read(views.connections), name="connections"),
     path("connections/openai/", mutate(views.save_openai), name="save_openai"),
+    path("connections/openai/verify/", mutate(views.verify_openai), name="verify_openai"),
     path("connections/oauth/<str:channel>/<str:environment>/", mutate(views.save_marketplace_oauth), name="save_marketplace_oauth"),
     path("connections/environment/<str:channel>/", mutate(views.save_marketplace_environment), name="save_marketplace_environment"),
     path("connections/<int:connection_id>/", mutate(views.connection_action), name="connection_action"),

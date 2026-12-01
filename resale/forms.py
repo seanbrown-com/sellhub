@@ -5,19 +5,26 @@ from django import forms
 from .models import Channel, ComparableKind, ItemKind, Photo, SellerEnvironment
 
 
-class OpenAIConfigForm(forms.Form):
+class OpenAIKeyForm(forms.Form):
     api_key = forms.RegexField(
         r"^[\x21-\x7e]+\Z", max_length=512, required=False, label="API key",
         widget=forms.PasswordInput(attrs={"autocomplete": "new-password", "spellcheck": "false"}),
-        help_text="Leave blank to keep the current key.",
+        help_text="Leave blank to verify and keep the current key.",
     )
-    model = forms.RegexField(
-        r"^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z", max_length=80, label="Model ID",
+
+
+class OpenAIConfigForm(OpenAIKeyForm):
+    model = forms.CharField(
+        strip=False, label="Model ID", widget=forms.Select,
         help_text="Use a model that supports images and structured outputs.",
     )
     daily_limit = forms.IntegerField(
         min_value=0, max_value=2147483647, label="Analyses per 24 hours",
         help_text="Set to 0 to pause photo analysis.",
+    )
+    verification = forms.CharField(
+        widget=forms.HiddenInput, strip=False,
+        error_messages={"required": "Verify your API key before saving."},
     )
 
 

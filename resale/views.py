@@ -19,6 +19,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
+from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_POST
 
@@ -27,7 +28,7 @@ from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
 from .drafts import DraftForm, eligibility, make_drafts, master
 from .forms import (
     AssistedForm, ComparableForm, FactsForm, MarketplaceEnvironmentForm, MarketplaceOAuthForm, OpenAIConfigForm,
-    PhotoMetaForm, PriceForm, SaleForm,
+    OpenAIKeyForm, PhotoMetaForm, PriceForm, SaleForm,
 )
 from .inventory import audit, check_edit, delete_photo_file, invalidate, review_values, store_photos
 from .media import DELIVERY_AGE, SALT
@@ -636,6 +637,11 @@ def oauth_panel(owner_id, channel, environment):
 def connections(request):
     rows = Connection.objects.filter(owner=request.user)
     ai_config = openai_config.configuration_for(request.user)
+    ai_key_saved = openai_config.has_api_key(ai_config)
+    ai_form = OpenAIConfigForm(initial={"model": ai_config.model, "daily_limit": ai_config.daily_limit})
+    ai_form.fields["model"].widget.choices = [("", "Select a model"), (ai_config.model, ai_config.model)]
+    if not ai_key_saved:
+        ai_form.fields["api_key"].help_text = ""
     owner_id = request.user.pk
     ebay_env = publish_environment(Channel.EBAY, owner_id)
     reverb_env = publish_environment(Channel.REVERB, owner_id)
@@ -647,8 +653,8 @@ def connections(request):
         "etsy_app": oauth_panel(owner_id, Channel.ETSY, SellerEnvironment.PRODUCTION),
         "reverb_form": ReverbConnectionForm(), "reverb_env": reverb_env,
         "reverb_environment_form": MarketplaceEnvironmentForm(initial={"environment": reverb_env}, auto_id="id_reverb_%s"),
-        "openai_form": OpenAIConfigForm(initial={"model": ai_config.model, "daily_limit": ai_config.daily_limit}),
-        "openai_key_saved": openai_config.has_api_key(ai_config),
+        "openai_form": ai_form,
+        "openai_key_saved": ai_key_saved,
         "openai_environment_key": openai_config.using_environment_key(ai_config),
         "openai_paused": ai_config.daily_limit <= 0,
     })
@@ -685,6 +691,21 @@ def save_marketplace_environment(request, channel):
         for message in error.messages:
             messages.error(request, message)
     return redirect(reverse("connections") + f"#{channel}")
+
+
+@require_POST
+@never_cache
+@sensitive_post_parameters("api_key")
+@sensitive_variables("api_key")
+def verify_openai(request):
+    try:
+        api_key = form_values(OpenAIKeyForm(request.POST))["api_key"]
+        models, verification = openai_config.verify_key(request.user, api_key)
+    except ValidationError as error:
+        return JsonResponse({"error": " ".join(error.messages)}, status=400)
+    except ProviderError as error:
+        return JsonResponse({"error": str(error)}, status=error.status or 400)
+    return JsonResponse({"models": models, "verification": verification})
 
 
 @require_POST

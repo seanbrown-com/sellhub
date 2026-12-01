@@ -25,3 +25,74 @@ document.addEventListener("click", async (event) => {
     button.textContent = "Selected for copying";
   }
 });
+
+const openaiForm = document.querySelector("[data-openai-verify-url]");
+if (openaiForm) {
+  const { api_key: key, model, verification, csrfmiddlewaretoken } = openaiForm.elements;
+  const fields = openaiForm.querySelector("fieldset");
+  const button = openaiForm.querySelector("[data-verify-key]");
+  const status = openaiForm.querySelector("[data-verification-status]");
+  const currentModel = model.value;
+  const hasKey = openaiForm.dataset.hasKey === "true";
+  let pending;
+
+  function showStatus(message) {
+    status.hidden = !message;
+    status.textContent = message;
+  }
+
+  function resetVerification() {
+    verification.value = "";
+    fields.disabled = true;
+    model.replaceChildren(new Option(currentModel, currentModel));
+  }
+
+  function updateButton() {
+    button.disabled = Boolean(pending) || (!hasKey && !key.value.trim());
+  }
+
+  key.addEventListener("input", () => {
+    pending?.abort();
+    pending = undefined;
+    resetVerification();
+    updateButton();
+    showStatus("");
+  });
+  button.addEventListener("click", async () => {
+    resetVerification();
+    const controller = new AbortController();
+    pending = controller;
+    updateButton();
+    showStatus("Verifying key…");
+    try {
+      const response = await fetch(openaiForm.dataset.openaiVerifyUrl, {
+        method: "POST",
+        body: new URLSearchParams({ api_key: key.value, csrfmiddlewaretoken: csrfmiddlewaretoken.value }),
+        signal: controller.signal,
+      });
+      const result = await response.json();
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        showStatus(result.error || "Key verification failed. Try again.");
+        return;
+      }
+      model.replaceChildren(
+        new Option("Select a model", ""),
+        ...result.models.map((id) => new Option(id, id)),
+      );
+      model.value = result.models.includes(currentModel) ? currentModel : "";
+      verification.value = result.verification;
+      fields.disabled = false;
+      showStatus("API key verified.");
+    } catch {
+      if (!controller.signal.aborted) showStatus("Could not verify the key. Try again.");
+    } finally {
+      if (!controller.signal.aborted) {
+        pending = undefined;
+        updateButton();
+      }
+    }
+  });
+  resetVerification();
+  updateButton();
+}
