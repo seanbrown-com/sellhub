@@ -30,7 +30,7 @@
         {% csrf_token %}{{ run_form.as_p }}
         <div><button class="primary">Run dry test</button></div>
       </form>
-      {% else %}<p>Dry runs are available in local development when the demo runner is enabled.</p>{% endif %}
+      {% else %}<p>Enable the demo runner to run browser tests.</p>{% endif %}
       {% for run in runs %}
       <p><a href="{% url 'workflow_run' run.pk %}">{{ run.created_at|date:"M j, Y H:i:s" }}</a> · {{ run.get_state_display }}</p>
       {% endfor %}

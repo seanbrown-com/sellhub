@@ -43,8 +43,9 @@ def connect_demo(op):
             view.payload = {}
             view.save(update_fields=["payload"])
             return finish(op, OperationState.VERIFIED, "Demo seller session verified and saved.")
-        return finish(op, OperationState.VERIFIED, "Demo browser ready. Continue to sign in.",
-                      result={"preview": b64encode(data).decode()})
+        preview, control = data
+        return finish(op, OperationState.VERIFIED, "Click Continue as demo seller in the browser preview.",
+                      result={"preview": b64encode(preview).decode(), "control": control})
 
 
 @transaction.atomic

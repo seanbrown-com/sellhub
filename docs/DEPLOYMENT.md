@@ -53,6 +53,8 @@ The CA private key stays in Caddy's `tls` volume. Keep that volume on upgrade. F
 
 For an existing Compose installation with an operator-managed proxy, continue using its proxy and environment settings. To switch that deployment to the bundled Caddy config, keep the existing project name and secrets, configure `COMPOSE_FILE=compose.yaml:deploy/compose.https.yaml`, `SELLHUB_HOSTNAME`, `SELLHUB_HTTP_PORT`, `SELLHUB_HTTPS_PORT`, and `SELLHUB_TLS_DIRECTIVE` (`'tls internal'` or `''`) in `.env`, and update `PUBLIC_BASE_URL`, allowed hosts and trusted CSRF origins to match. Free the Caddy ports and run `./deploy/install.sh` without arguments.
 
+To try browser workflows on the guest, enable the [optional isolated demo browser service](BROWSER_WORKFLOWS.md#run-the-demo-on-proxmox).
+
 ## Check staging on the guest
 
 Use a browser on a client with the appropriate certificate trust. Sign in over HTTPS, make a disposable item, and upload and reopen a JPEG. Check `docker compose ps -a` and `docker compose exec web python manage.py check --deploy`. The migration service should have exited with code 0. HSTS subdomain coverage and preload are opt-in.

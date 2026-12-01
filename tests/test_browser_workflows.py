@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from resale.models import BrowserWorkflowAccount, BrowserWorkflowSession, DemoMarketplaceListing, Listing, Operation, WorkflowVersion
 from resale.providers.base import ProviderError
+from resale.workflow_demo import offline_browser
 from resale.tasks import run_operation
 from resale.workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, validate_document, workflow_digest
 from resale.workflow_sessions import save_session, storage_for
@@ -17,6 +18,15 @@ from resale.workflow_sessions import save_session, storage_for
 @pytest.fixture(autouse=True)
 def private_workflow_key(settings):
     settings.SECRET_KEY = "fixture-private-workflow-key-7d021d153ec948cca3c9df2f0cf42d95"
+
+
+def test_isolated_browser_requires_worker_endpoint(settings):
+    settings.BROWSER_WORKFLOW_DEMO_ENABLED = True
+    settings.BROWSER_WORKFLOW_ISOLATED = True
+    settings.BROWSER_WORKFLOW_WORKER_URL = ""
+    with pytest.raises(ProviderError, match="isolated browser worker is unavailable"):
+        with offline_browser(lambda route: False):
+            pytest.fail("Started a local browser with the isolated worker enabled")
 
 
 @pytest.mark.parametrize(("step_index", "field", "value"), [
@@ -131,6 +141,11 @@ def connect_demo_account(client, account):
     view.refresh_from_db()
     assert view.state == "verified", view.message
     preview_url = reverse("demo_browser_preview", args=[view.pk])
+    page = client.get(reverse("demo_browser", args=[view.pk]))
+    assert b'class="browser-preview-control"' in page.content
+    control = view.payload["result"]["control"]
+    assert 0 < control["left"] + control["width"] <= 100
+    assert 0 < control["top"] + control["height"] <= 100
     preview = client.get(preview_url)
     assert preview.headers["Content-Type"] == "image/png"
     assert "no-store" in preview.headers["Cache-Control"]

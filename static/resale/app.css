@@ -94,6 +94,9 @@ summary:hover { text-decoration: underline; }
 .settings-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
 .settings-fields :is(input, select):disabled { opacity: .6; }
 .browser-preview { display: block; max-width: 100%; height: auto; border-radius: .6rem; }
+.browser-frame { position: relative; width: fit-content; max-width: 100%; }
+.browser-preview-control { position: absolute; min-height: 0; border: 0; padding: 0; background: transparent; }
+.browser-preview-control:hover, .browser-preview-control:focus-visible { background: transparent; outline: 3px solid #317454; }
 .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 .fields:has(textarea) p:has(textarea) { grid-column: 1 / -1; }
 .fields .check { grid-column: 1 / -1; }

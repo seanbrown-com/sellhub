@@ -20,18 +20,36 @@ To revise a locator, use **Import a revised workflow** and test the new version.
 
 ## Test publication and ending
 
-Under **Browser accounts and demo listings**, add an account for **Demo marketplace**. Click **Open demo browser** to load the Playwright preview in Sell Hub. Click **Continue as demo seller** to confirm sign-in. The runner independently checks the demo identity and saves the browser session encrypted for that account. Previews expire after five minutes, and demo sessions expire after two hours. Reopen the browser to connect again after expiry. [Playwright authentication state](https://playwright.dev/python/docs/auth)
+Under **Browser accounts and demo listings**, add an account for **Demo marketplace**. Click **Open demo browser** to load the Playwright preview in Sell Hub. Click **Continue as demo seller** inside the preview to confirm sign-in. The runner independently checks the demo identity and saves the browser session encrypted for that account. Previews expire after five minutes, and demo sessions expire after two hours. Reopen the browser to connect again after expiry. [Playwright authentication state](https://playwright.dev/python/docs/auth)
 
 Open a passed dry run, select the connected account, and approve **Publish demo listing**. A fresh browser restores the account session and submits the fixture form. A separate read of the demo marketplace record checks the listing's ID, account, and submitted fields. The run records the verification result. Repeating approval for the same test and account reuses the same publication job.
 
 Open **Demo listings**, then choose **End demo listing** on the intended record. The browser restores the account session, submits the exact listing ID, and the runner reads its persisted end state before displaying confirmation. These demo records are separate from inventory and real marketplace listings. Revoking the browser account deletes its saved session, clears its preview, and blocks queued actions.
 
+## Run the demo on Proxmox
+
+Upgrade Sell Hub to a revision containing `deploy/compose.browser.yaml` before changing `.env`. Append that file to the existing `COMPOSE_FILE` value. Keep the current port and proxy settings.
+
+| Deployment | `COMPOSE_FILE` |
+| --- | --- |
+| External Nginx Proxy Manager | `compose.yaml:deploy/compose.browser.yaml` |
+| Bundled Caddy | `compose.yaml:deploy/compose.https.yaml:deploy/compose.browser.yaml` |
+
+From the deployed checkout, start the updated stack and check the browser service:
+
+```sh
+docker compose up -d --build --wait
+docker compose ps browser-worker
+```
+
+Sign in to Sell Hub over HTTPS and follow the demo flow above. The application worker connects to Chromium through a private Docker network. The browser container runs as a non-root user and has no published port, app secrets, inventory volume, or database connection. The client and server use matching Playwright versions. [Playwright in Docker](https://playwright.dev/python/docs/docker)
+
 ## Scope and rollout
 
-Browser runs are available only in explicitly enabled local development. The importer and runner accept only the bundled demo marketplace. Chromium receives synthetic forms and fixture values, with page network requests blocked. Demo sign-in uses a fixed confirmation control and a browser preview. Real seller accounts can be registered by marketplace and label and are marked **Permission review required**.
+Browser runs are available in opted-in local development and Docker Compose deployments. The importer and runner accept the bundled demo marketplace. Chromium receives synthetic forms and fixture values, with page network requests blocked. The preview supports one demo sign-in control. Real seller accounts can be registered by marketplace and label and are marked **Permission review required**.
 
-The next phases add an isolated Proxmox browser worker, an interactive viewer for permitted seller sign-in, site- and action-specific permission evidence, and the recorder. Inbox sync has a separate read-only rollout with its own site/account permission, scheduling, and deduplication. Existing API adapters and assisted workflows remain available through their current screens.
+The next phases add a live interactive viewer for permitted seller sign-in, site- and action-specific permission evidence, and the recorder. Inbox sync has a separate read-only rollout with its own site/account permission, scheduling, and deduplication. Existing API adapters and assisted workflows remain available through their current screens.
 
 ## Verification
 
-Migrations `0008_browser_workflow_dry_runs` through `0010_encrypted_demo_browser_sessions` add versioned drafts, browser accounts, demo listings, and encrypted browser sessions. The PostgreSQL and Chrome suite passed 61 tests, including account-bound encryption, expiry, revocation, duplicate clicks, and recovery by reading an existing demo listing. A separate Chrome walkthrough used the macOS development server to preview sign-in, confirm and reuse the browser session for publication and removal, and revoke the session through the UI.
+Migrations `0008_browser_workflow_dry_runs` through `0010_encrypted_demo_browser_sessions` add versioned drafts, browser accounts, demo listings, and encrypted browser sessions. The PostgreSQL and Chrome suite passed 62 tests. A Chrome walkthrough confirmed that the sign-in control works inside the responsive preview. A disposable Docker Desktop Compose stack with production settings verified queued preview, sign-in, publication, ending, and revocation. It also verified that the browser container could not reach PostgreSQL and that the web health check passed after the browser worker stopped. Verification on the Proxmox guest is pending.

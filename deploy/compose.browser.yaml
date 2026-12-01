@@ -1,0 +1,38 @@
+services:
+  web:
+    environment:
+      SELLHUB_BROWSER_WORKFLOW_ISOLATED: "1"
+
+  worker:
+    build:
+      context: .
+      args:
+        INSTALL_BROWSER_CLIENT: "1"
+    environment:
+      SELLHUB_BROWSER_WORKFLOW_ISOLATED: "1"
+      SELLHUB_BROWSER_WORKER_URL: ws://browser-worker:3000/
+    networks: [private, egress, browser_jobs]
+
+  browser-worker:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.browser
+    networks: [browser_jobs]
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 768m
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:3000/json', timeout=2)"]
+      interval: 15s
+      timeout: 4s
+      retries: 6
+    restart: unless-stopped
+
+networks:
+  browser_jobs:
+    internal: true

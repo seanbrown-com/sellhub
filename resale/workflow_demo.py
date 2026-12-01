@@ -18,6 +18,7 @@ DEMO_URL = DEMO_ORIGIN + DEMO_PATH
 PUBLISH_URL = DEMO_ORIGIN + "/sell/publish"
 SIGNIN_URL = DEMO_ORIGIN + "/seller/sign-in"
 IDENTITY_URL = DEMO_ORIGIN + "/seller/session"
+VIEWPORT = {"width": 720, "height": 380}
 DEMO_FIELDS = {"title": "title", "description": "description", "price": "price_usd", "category": "category_code",
                "condition": "condition_code"}
 DEMO_ITEMS = {
@@ -105,6 +106,8 @@ def run_step(page, step, values, *, submit):
 def offline_browser(handler, *, storage_state=None):
     if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
         raise ProviderError("Browser workflow testing is disabled on this installation.")
+    if settings.BROWSER_WORKFLOW_ISOLATED and not settings.BROWSER_WORKFLOW_WORKER_URL:
+        raise ProviderError("The isolated browser worker is unavailable.")
     try:
         from playwright.sync_api import Error, sync_playwright
     except ImportError:
@@ -121,11 +124,17 @@ def offline_browser(handler, *, storage_state=None):
     browser_env["HOME"] = os.environ.get("TMPDIR", "/tmp")
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(executable_path=settings.BROWSER_WORKFLOW_CHROMIUM,
-                                                  timeout=10_000, env=browser_env)
+            if settings.BROWSER_WORKFLOW_ISOLATED:
+                try:
+                    browser = playwright.chromium.connect(settings.BROWSER_WORKFLOW_WORKER_URL, timeout=10_000)
+                except Error:
+                    raise ProviderError("Could not connect to the isolated browser worker.") from None
+            else:
+                browser = playwright.chromium.launch(executable_path=settings.BROWSER_WORKFLOW_CHROMIUM,
+                                                      timeout=10_000, env=browser_env)
             context = browser.new_context(
                 offline=True, accept_downloads=False, service_workers="block",
-                storage_state=storage_state, viewport={"width": 720, "height": 380},
+                storage_state=storage_state, viewport=VIEWPORT,
             )
             try:
                 context.route("**/*", serve_demo)
@@ -136,7 +145,7 @@ def offline_browser(handler, *, storage_state=None):
                 context.close()
                 browser.close()
     except Error:
-        raise ProviderError("The local Chromium browser could not finish this run.") from None
+        raise ProviderError("Chromium could not finish this demo run.") from None
 
 
 @sensitive_variables("storage_state")
@@ -260,4 +269,13 @@ def demo_sign_in(account, *, approve):
             return page.context.storage_state()
         if blocked or page.url != SIGNIN_URL:
             raise ProviderError("The demo browser preview could not be opened.")
-        return page.screenshot(type="png")
+        box = page.get_by_role("button", name="Continue as demo seller", exact=True).bounding_box()
+        if box is None:
+            raise ProviderError("The sign-in control could not be displayed in the preview.")
+        control = {
+            "left": round(box["x"] * 100 / VIEWPORT["width"]),
+            "top": round(box["y"] * 100 / VIEWPORT["height"]),
+            "width": round(box["width"] * 100 / VIEWPORT["width"]),
+            "height": round(box["height"] * 100 / VIEWPORT["height"]),
+        }
+        return page.screenshot(type="png"), control

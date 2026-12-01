@@ -244,7 +244,10 @@ def available_preview(op):
 def demo_browser(request, pk):
     op = owned_browser_job(request, pk)
     template = "resale/demo_browser_status.html" if request.headers.get("HX-Request") == "true" else "resale/demo_browser.html"
-    return render(request, template, {"op": op, "working": op.state in IN_PROGRESS, "preview": bool(available_preview(op))})
+    return render(request, template, {
+        "op": op, "working": op.state in IN_PROGRESS, "preview": bool(available_preview(op)),
+        "control": op.payload.get("result", {}).get("control"),
+    })
 
 
 @never_cache
