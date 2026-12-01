@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% block title %}Browser accounts · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'workflows' %}">← Marketplace workflows</a>
+<div class="page-title"><h1>Browser accounts</h1></div>
+<div class="settings-grid">
+  <section class="panel">
+    <h2>Register an account</h2>
+    <p class="muted">Use a label to identify the seller account. Live sites require a permission review.</p>
+    <form method="post" action="{% url 'add_browser_account' %}" class="flow">
+      {% csrf_token %}{{ account_form.as_p }}
+      <div><button class="primary">Add browser account</button></div>
+    </form>
+  </section>
+  <section class="panel">
+    <h2>Registered accounts</h2>
+    {% for account, status in accounts %}
+    <article class="listing">
+      <strong>{{ account.label }}</strong> · {{ account.get_marketplace_display }}
+      <p>{{ status }}</p>
+      {% if not account.revoked_at %}
+      <form method="post" action="{% url 'revoke_browser_account' account.pk %}">
+        {% csrf_token %}<button>Revoke account</button>
+      </form>
+      {% endif %}
+    </article>
+    {% empty %}<p>No browser accounts registered.</p>{% endfor %}
+  </section>
+  <section class="panel" id="demo-listings">
+    <h2>Demo listings</h2>
+    {% for listing in demo_listings %}
+    <article class="listing">
+      <strong>{{ listing.title }}</strong> · {{ listing.account.label }}
+      <p>{% if listing.ended_at %}Ended · {{ listing.ended_at|date:"M j, Y H:i" }}{% else %}Active demo listing{% endif %}</p>
+      <p><a href="{% url 'workflow_run' listing.publish_operation_id %}">Publication evidence</a></p>
+      {% if demo_enabled and not listing.ended_at and not listing.account.revoked_at %}
+      <form method="post" action="{% url 'start_demo_end' listing.pk %}">
+        {% csrf_token %}<button>End demo listing</button>
+      </form>
+      {% endif %}
+    </article>
+    {% empty %}<p>No demo listings.</p>{% endfor %}
+  </section>
+</div>
+{% endblock %}

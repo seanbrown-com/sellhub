@@ -77,6 +77,8 @@ class OperationKind(models.TextChoices):
     SYNC = "sync", "Check status"
     INBOX = "inbox", "Refresh eBay inbox"
     WORKFLOW_TEST = "workflow_test", "Browser workflow dry run"
+    DEMO_PUBLISH = "demo_publish", "Publish demo listing"
+    DEMO_END = "demo_end", "End demo listing"
 
 
 def money(**options):
@@ -290,6 +292,24 @@ class WorkflowDefinition(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class BrowserWorkflowAccount(models.Model):
+    DEMO = "demo_market"
+    MARKETPLACES = [(DEMO, "Demo marketplace"), *Channel.choices, ("craigslist", "Craigslist")]
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    marketplace = models.CharField(max_length=20, choices=MARKETPLACES)
+    label = models.CharField(max_length=100)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "marketplace", "label"], name="unique_browser_workflow_account"),
+        ]
+
+    def __str__(self):
+        return self.label
+
+
 class WorkflowVersion(models.Model):
     definition = models.ForeignKey(WorkflowDefinition, on_delete=models.CASCADE, related_name="versions")
     revision = models.PositiveIntegerField()
@@ -309,6 +329,7 @@ class Operation(models.Model):
     listing = models.ForeignKey(Listing, on_delete=models.PROTECT, null=True, related_name="operations")
     sale = models.ForeignKey(Sale, on_delete=models.PROTECT, null=True, related_name="operations")
     workflow_version = models.ForeignKey(WorkflowVersion, on_delete=models.PROTECT, null=True, related_name="runs")
+    browser_account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.RESTRICT, null=True, blank=True)
     kind = models.CharField(max_length=16, choices=OperationKind)
     key = models.CharField(max_length=150, unique=True)
     state = models.CharField(max_length=24, choices=OperationState, default=OperationState.QUEUED)
@@ -324,6 +345,16 @@ class Operation(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["state", "next_at"]), models.Index(fields=["state", "lease_until"])]
+
+
+class DemoMarketplaceListing(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.CASCADE, related_name="demo_listings")
+    publish_operation = models.OneToOneField(Operation, on_delete=models.RESTRICT)
+    title = models.CharField(max_length=200)
+    fields = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
 
 
 class AuditEvent(models.Model):

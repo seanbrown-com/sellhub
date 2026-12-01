@@ -5,8 +5,9 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
-from resale.models import Listing, Operation, WorkflowVersion
+from resale.models import BrowserWorkflowAccount, DemoMarketplaceListing, Listing, Operation, WorkflowVersion
 from resale.tasks import run_operation
 from resale.workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, validate_document, workflow_digest
 
@@ -103,3 +104,81 @@ def test_dry_run_fills_demo_in_chromium_and_never_submits(owner_client, settings
         assert op.state == "verified", op.payload
         assert [step["outcome"] for step in op.payload["result"]] == ["Passed"] * 8 + ["Skipped"] * 2
         assert b"Final submit skipped." in page.content
+
+
+def finished_demo_test(client):
+    client.post(reverse("import_workflow"), {"name": "Example", "content": json.dumps(EXAMPLE_WORKFLOW)})
+    version = WorkflowVersion.objects.get()
+    client.post(reverse("start_workflow_test", args=[version.pk]), {"fixture": "gpu"})
+    test = Operation.objects.get()
+    run_operation.apply(args=[str(test.pk)], throw=True)
+    test.refresh_from_db()
+    assert test.state == "verified", test.payload
+    return test
+
+
+@pytest.mark.django_db
+def test_verified_demo_publication_and_ending(owner_client, owner, django_user_model, settings, monkeypatch):
+    pytest.importorskip("playwright.sync_api")
+    settings.BROWSER_WORKFLOW_DEMO_ENABLED = True
+    monkeypatch.setattr("resale.workflow_views.notify_worker", lambda: None)
+    owner_client.post(reverse("add_browser_account"), {"marketplace": "demo_market", "label": "Demo seller"})
+    account = BrowserWorkflowAccount.objects.get()
+    test = finished_demo_test(owner_client)
+    publish = reverse("start_demo_publish", args=[test.pk])
+    assert owner_client.post(publish, {"account": account.pk}).url == reverse("workflow_run", args=[test.pk])
+    submitted = owner_client.post(publish, {"account": account.pk, "approved": "on"})
+    assert owner_client.post(publish, {"account": account.pk, "approved": "on"}).url == submitted.url
+    op = Operation.objects.get(kind="demo_publish")
+    run_operation.apply(args=[str(op.pk)], throw=True)
+    op.refresh_from_db()
+    assert op.state == "verified", (op.message, op.payload)
+    listing = DemoMarketplaceListing.objects.get(publish_operation=op)
+    assert listing.account == account and listing.fields["price_usd"] == "220.00"
+    assert str(listing.pk) in op.payload["result"][-1]["message"] and not listing.ended_at
+    with monkeypatch.context() as recovering:
+        recovering.setattr("resale.workflow_lifecycle.run_demo",
+                           lambda *a, **k: pytest.fail("Persisted demo publish was submitted again"))
+        Operation.objects.filter(pk=op.pk).update(state="queued", next_at=timezone.now())
+        run_operation.apply(args=[str(op.pk)], throw=True)
+    op.refresh_from_db()
+    assert op.state == "verified" and DemoMarketplaceListing.objects.count() == 1
+
+    end = reverse("start_demo_end", args=[listing.pk])
+    owner_client.force_login(django_user_model.objects.create_user("another-seller"))
+    assert owner_client.post(end).status_code == 404
+    assert b"Demo RTX graphics card" not in owner_client.get(reverse("browser_accounts")).content
+    owner_client.force_login(owner)
+    submitted = owner_client.post(end)
+    assert owner_client.post(end).url == submitted.url
+    op = Operation.objects.get(kind="demo_end")
+    run_operation.apply(args=[str(op.pk)], throw=True)
+    op.refresh_from_db()
+    listing.refresh_from_db()
+    assert op.state == "verified", op.message
+    assert listing.ended_at and not Listing.objects.exists()
+    assert b"Ended" in owner_client.get(reverse("browser_accounts")).content
+
+
+@pytest.mark.django_db
+def test_live_account_and_revoked_demo_are_blocked(owner_client, owner, settings, monkeypatch):
+    settings.BROWSER_WORKFLOW_DEMO_ENABLED = True
+    monkeypatch.setattr("resale.workflow_views.notify_worker", lambda: None)
+    owner_client.post(reverse("import_workflow"), {"name": "Example", "content": json.dumps(EXAMPLE_WORKFLOW)})
+    version = WorkflowVersion.objects.get()
+    owner_client.post(reverse("start_workflow_test", args=[version.pk]), {"fixture": "gpu"})
+    test = Operation.objects.get()
+    Operation.objects.filter(pk=test.pk).update(state="verified")
+    live = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="facebook", label="Seller")
+    assert b"Permission review required" in owner_client.get(reverse("browser_accounts")).content
+    publish = reverse("start_demo_publish", args=[test.pk])
+    owner_client.post(publish, {"account": live.pk, "approved": "on"})
+    assert Operation.objects.count() == 1
+    demo = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="demo_market", label="Demo")
+    owner_client.post(publish, {"account": demo.pk, "approved": "on"})
+    op = Operation.objects.get(kind="demo_publish")
+    owner_client.post(reverse("revoke_browser_account", args=[demo.pk]))
+    monkeypatch.setattr("resale.workflow_lifecycle.run_demo", lambda *a, **k: pytest.fail("Revoked account ran"))
+    run_operation.apply(args=[str(op.pk)], throw=True)
+    op.refresh_from_db()
+    assert op.state == "failed" and not DemoMarketplaceListing.objects.exists()

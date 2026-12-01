@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
-{% block title %}Workflow dry run · Sell Hub{% endblock %}
+{% block title %}{{ op.get_kind_display }} · Sell Hub{% endblock %}
 {% block content %}
 <a class="back" href="{% url 'workflow_version' op.workflow_version.definition_id op.workflow_version_id %}">← Workflow version {{ op.workflow_version.revision }}</a>
-<div class="page-title"><h1>Demo workflow dry run</h1></div>
+<div class="page-title"><h1>{{ op.get_kind_display }}</h1></div>
 {% include 'resale/workflow_result.html' %}
 {% endblock %}

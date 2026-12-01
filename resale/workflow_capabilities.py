@@ -1,0 +1,19 @@
+from django.conf import settings
+
+from .models import BrowserWorkflowAccount
+from .providers.base import ProviderError
+
+
+def capabilities(account):
+    if account.revoked_at:
+        return "Revoked", frozenset()
+    if account.marketplace != BrowserWorkflowAccount.DEMO:
+        return "Permission review required", frozenset()
+    if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
+        return "Local demo disabled", frozenset()
+    return "Demo eligible", frozenset({"publish", "end"})
+
+
+def require_capability(account, owner_id, action):
+    if account is None or account.owner_id != owner_id or action not in capabilities(account)[1]:
+        raise ProviderError("This account is ineligible for the requested browser action.")

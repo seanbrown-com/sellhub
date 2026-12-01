@@ -8,12 +8,15 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from .models import Operation, OperationKind, WorkflowDefinition, WorkflowVersion
+from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Operation, OperationKind, OperationState
+from .models import WorkflowDefinition, WorkflowVersion
 from .operations import IN_PROGRESS, enqueue
 from .tasks import notify_worker
+from .workflow_capabilities import capabilities
 from .workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, FIXTURES, MAX_DOCUMENT, validate_document, workflow_digest
 
 
@@ -47,6 +50,23 @@ class BindingForm(forms.Form):
 
 class DemoRunForm(forms.Form):
     fixture = forms.ChoiceField(label="Demo item", choices=list(FIXTURES.items()))
+
+
+class BrowserAccountForm(forms.Form):
+    marketplace = forms.ChoiceField(choices=BrowserWorkflowAccount.MARKETPLACES)
+    label = forms.CharField(max_length=100, label="Account label")
+
+
+class DemoPublishForm(forms.Form):
+    account = forms.ModelChoiceField(queryset=BrowserWorkflowAccount.objects.none(), label="Demo seller account")
+    approved = forms.BooleanField(label="I approve submitting this fixture to the demo marketplace")
+
+    def __init__(self, owner, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if settings.BROWSER_WORKFLOW_DEMO_ENABLED:
+            self.fields["account"].queryset = BrowserWorkflowAccount.objects.filter(
+                owner=owner, marketplace=BrowserWorkflowAccount.DEMO, revoked_at__isnull=True,
+            ).order_by("label")
 
 
 def save_version(definition, document):
@@ -150,8 +170,83 @@ def start_workflow_test(request, pk):
 
 
 @never_cache
+def browser_accounts(request):
+    accounts = BrowserWorkflowAccount.objects.filter(owner=request.user).order_by("marketplace", "label")
+    return render(request, "resale/browser_accounts.html", {
+        "accounts": [(account, capabilities(account)[0]) for account in accounts],
+        "account_form": BrowserAccountForm(),
+        "demo_listings": DemoMarketplaceListing.objects.filter(account__owner=request.user).select_related(
+            "account",
+        ).order_by("-created_at")[:30],
+        "demo_enabled": settings.BROWSER_WORKFLOW_DEMO_ENABLED,
+    })
+
+
+@require_POST
+@never_cache
+def add_browser_account(request):
+    form = BrowserAccountForm(request.POST)
+    if form.is_valid():
+        _, added = BrowserWorkflowAccount.objects.get_or_create(owner=request.user, **form.cleaned_data)
+        if not added:
+            messages.error(request, "An account with this marketplace and label already exists.")
+    else:
+        messages.error(request, "Choose a marketplace and enter an account label.")
+    return redirect("browser_accounts")
+
+
+@require_POST
+@never_cache
+def revoke_browser_account(request, pk):
+    account = get_object_or_404(BrowserWorkflowAccount, pk=pk, owner=request.user)
+    BrowserWorkflowAccount.objects.filter(pk=account.pk, revoked_at__isnull=True).update(revoked_at=timezone.now())
+    return redirect("browser_accounts")
+
+
+@require_POST
+@never_cache
+@transaction.atomic
+def start_demo_publish(request, pk):
+    test = get_object_or_404(Operation, pk=pk, owner=request.user, kind=OperationKind.WORKFLOW_TEST,
+                            state=OperationState.VERIFIED, workflow_version__definition__owner=request.user)
+    form = DemoPublishForm(request.user, request.POST)
+    if not form.is_valid():
+        messages.error(request, "Choose an eligible demo account and approve the submission.")
+        return redirect("workflow_run", pk=test.pk)
+    account = form.cleaned_data["account"]
+    op = enqueue(request.user, OperationKind.DEMO_PUBLISH, f"workflow-demo-publish:{account.pk}:{test.pk}",
+                 workflow_version=test.workflow_version, browser_account=account,
+                 payload={"test": str(test.pk), "fixture": test.payload["fixture"]})
+    notify_worker()
+    return redirect("workflow_run", pk=op.pk)
+
+
+@require_POST
+@never_cache
+@transaction.atomic
+def start_demo_end(request, pk):
+    listing = get_object_or_404(DemoMarketplaceListing.objects.select_related("account", "publish_operation"),
+                               pk=pk, account__owner=request.user)
+    if "end" not in capabilities(listing.account)[1]:
+        messages.error(request, "This browser account is ineligible for demo endings.")
+        return redirect("browser_accounts")
+    op = enqueue(request.user, OperationKind.DEMO_END, f"workflow-demo-end:{listing.pk}",
+                 workflow_version=listing.publish_operation.workflow_version, browser_account=listing.account,
+                 payload={"listing_id": str(listing.pk)})
+    notify_worker()
+    return redirect("workflow_run", pk=op.pk)
+
+
+@never_cache
 def workflow_run(request, pk):
-    op = get_object_or_404(Operation, pk=pk, owner=request.user, kind=OperationKind.WORKFLOW_TEST,
+    op = get_object_or_404(Operation, pk=pk, owner=request.user,
+                           kind__in=[OperationKind.WORKFLOW_TEST, OperationKind.DEMO_PUBLISH, OperationKind.DEMO_END],
                            workflow_version__definition__owner=request.user)
     template = "resale/workflow_result.html" if request.headers.get("HX-Request") == "true" else "resale/workflow_run.html"
-    return render(request, template, {"op": op, "working": op.state in IN_PROGRESS})
+    return render(request, template, {
+        "op": op, "working": op.state in IN_PROGRESS,
+        "publish_form": DemoPublishForm(request.user) if (
+            op.kind == OperationKind.WORKFLOW_TEST and op.state == OperationState.VERIFIED
+            and settings.BROWSER_WORKFLOW_DEMO_ENABLED
+        ) else None,
+    })

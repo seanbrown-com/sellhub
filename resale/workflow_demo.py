@@ -1,5 +1,7 @@
 import os
+from contextlib import contextmanager
 from io import BytesIO
+from urllib.parse import parse_qs
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -11,6 +13,7 @@ from .workflow_schema import DEMO_ORIGIN, DEMO_PATH, validate_document, workflow
 
 
 DEMO_URL = DEMO_ORIGIN + DEMO_PATH
+PUBLISH_URL = DEMO_ORIGIN + "/sell/publish"
 DEMO_FIELDS = {"title": "title", "description": "description", "price": "price_usd", "category": "category_code",
                "condition": "condition_code"}
 DEMO_ITEMS = {
@@ -44,7 +47,7 @@ def find_locator(page, rule):
     return page.get_by_test_id(value)
 
 
-def run_step(page, step, values):
+def run_step(page, step, values, *, submit):
     action = step["action"]
     if action == "navigate":
         page.goto(DEMO_URL, wait_until="domcontentloaded")
@@ -70,6 +73,9 @@ def run_step(page, step, values):
         photos = page.get_by_test_id("photos").evaluate("(input) => input.files.length")
         if photos != 1:
             raise DemoStepError("The demo form needs its fixture image.")
+        if submit:
+            locator.click()
+            return "Submitted fixture data to the demo marketplace."
         return "Demo fields and image verified. Final submit skipped."
     if action == "click":
         if locator.get_attribute("data-demo-draft-action") != "preview":
@@ -90,33 +96,22 @@ def run_step(page, step, values):
     return "Passed."
 
 
-def run_demo(version, fixture):
+@contextmanager
+def offline_browser(handler):
     if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
         raise ProviderError("Browser workflow testing is disabled on this installation.")
-    try:
-        document = validate_document(version.document)
-    except ValidationError:
-        raise ProviderError("The saved browser workflow no longer validates.") from None
-    if version.digest != workflow_digest(document) or fixture not in DEMO_ITEMS:
-        raise ProviderError("The workflow version or demo fixture could not be verified.")
     try:
         from playwright.sync_api import Error, sync_playwright
     except ImportError:
         raise ProviderError("Install the local Playwright development dependencies to run this test.") from None
 
-    html = render_to_string("resale/workflow_demo.html")
-    values = demo_values(fixture)
     blocked_requests = []
 
     def serve_demo(route):
-        request = route.request
-        if request.method == "GET" and request.url == DEMO_URL and request.resource_type == "document":
-            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
-        else:
+        if not handler(route):
             blocked_requests.append(True)
             route.abort()
 
-    results = []
     browser_env = {key: os.environ[key] for key in ("PATH", "TMPDIR", "HOME", "LANG") if key in os.environ}
     browser_env["HOME"] = os.environ.get("TMPDIR", "/tmp")
     try:
@@ -124,23 +119,89 @@ def run_demo(version, fixture):
             browser = playwright.chromium.launch(executable_path=settings.BROWSER_WORKFLOW_CHROMIUM,
                                                   timeout=10_000, env=browser_env)
             context = browser.new_context(offline=True, accept_downloads=False, service_workers="block")
-            context.route("**/*", serve_demo)
-            page = context.new_page()
-            page.set_default_timeout(1_500)
-            for step in document["steps"]:
-                action = step["action"]
-                skipped = action == "verify" or step.get("safety_class") == "final_submit"
-                try:
-                    message = "Readback skipped after dry run." if action == "verify" else run_step(page, step, values)
-                    if blocked_requests or page.url != DEMO_URL:
-                        raise DemoStepError("The browser attempted navigation outside the demo form.")
-                except (DemoStepError, Error) as error:
-                    message = str(error) if isinstance(error, DemoStepError) else "Browser action did not complete."
-                    results.append({"id": step["id"], "outcome": "Failed", "message": message})
-                    return False, results
-                results.append({"id": step["id"], "outcome": "Skipped" if skipped else "Passed", "message": message})
-            context.close()
-            browser.close()
+            try:
+                context.route("**/*", serve_demo)
+                page = context.new_page()
+                page.set_default_timeout(1_500)
+                yield page, blocked_requests, Error
+            finally:
+                context.close()
+                browser.close()
     except Error:
-        raise ProviderError("Chromium could not start. Check the local Playwright browser installation.") from None
+        raise ProviderError("The local Chromium browser could not finish this run.") from None
+
+
+def run_demo(version, fixture, *, submit=False):
+    try:
+        document = validate_document(version.document)
+    except ValidationError:
+        raise ProviderError("The saved browser workflow no longer validates.") from None
+    if version.digest != workflow_digest(document) or fixture not in DEMO_ITEMS:
+        raise ProviderError("The workflow version or demo fixture could not be verified.")
+
+    html = render_to_string("resale/workflow_demo.html")
+    values = demo_values(fixture)
+    posted_values = {field: [values[f"listing.{binding}"]] for field, binding in DEMO_FIELDS.items()}
+    posted_values["photos"] = [values["listing.photo_files"]["name"]]
+    posted = False
+
+    def handle(route):
+        nonlocal posted
+        request = route.request
+        if request.method == "GET" and request.url == DEMO_URL and request.resource_type == "document":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return True
+        if (submit and not posted and request.method == "POST" and request.url == PUBLISH_URL
+                and parse_qs(request.post_data or "", max_num_fields=12) == posted_values):
+            posted = True
+            route.fulfill(status=200, content_type="text/html", body="<h1>Demo submission received</h1>")
+            return True
+        return False
+
+    results = []
+    with offline_browser(handle) as (page, blocked, browser_error):
+        for step in document["steps"]:
+            action = step["action"]
+            skipped = action == "verify" or (not submit and step.get("safety_class") == "final_submit")
+            try:
+                message = ("Readback deferred to the demo provider." if submit else "Readback skipped after dry run.")
+                if action != "verify":
+                    message = run_step(page, step, values, submit=submit)
+                if blocked or page.url != (PUBLISH_URL if posted else DEMO_URL):
+                    raise DemoStepError("The browser attempted navigation outside the demo workflow.")
+                if action == "verify" and submit and not posted:
+                    raise DemoStepError("The demo marketplace did not receive a matching submission.")
+            except (DemoStepError, browser_error) as error:
+                message = str(error) if isinstance(error, DemoStepError) else "Browser action did not complete."
+                results.append({"id": step["id"], "outcome": "Failed", "message": message})
+                return False, results
+            results.append({"id": step["id"], "outcome": "Skipped" if skipped else "Passed", "message": message})
     return True, results
+
+
+def submit_demo_end(listing):
+    url = DEMO_ORIGIN + f"/listings/{listing.pk}/end"
+    html = render_to_string("resale/workflow_demo_end.html", {"listing": listing})
+    posted = False
+
+    def handle(route):
+        nonlocal posted
+        request = route.request
+        if request.url == url and request.method == "GET":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return True
+        if request.url == url and request.method == "POST" and not posted:
+            if parse_qs(request.post_data or "", max_num_fields=2) == {"listing": [str(listing.pk)]}:
+                posted = True
+                route.fulfill(status=200, content_type="text/html", body="<h1>Demo ending received</h1>")
+                return True
+        return False
+
+    with offline_browser(handle) as (page, blocked, browser_error):
+        try:
+            page.goto(url, wait_until="domcontentloaded")
+            page.get_by_role("button", name="End demo listing", exact=True).click()
+        except browser_error:
+            raise ProviderError("The browser could not submit the demo ending.") from None
+        if not posted or blocked or page.url != url:
+            raise ProviderError("The demo marketplace could not confirm the ending request.")

@@ -1,5 +1,5 @@
 <section class="panel" id="workflow-result"{% if working %} hx-get="{% url 'workflow_run' op.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
-  <h2>{% if op.state == 'verified' %}Dry run passed{% else %}{{ op.get_state_display }}{% endif %}</h2>
+  <h2>{% if op.state == 'verified' and op.kind == 'workflow_test' %}Dry run passed{% else %}{{ op.get_state_display }}{% endif %}</h2>
   {% if working %}
   <p role="status">Waiting for the browser test. <a href="{% url 'workflow_run' op.pk %}">Refresh status</a></p>
   {% endif %}
@@ -8,5 +8,14 @@
   <ol class="flow">
     {% for step in op.payload.result %}<li><strong>{{ step.id }}</strong> · {{ step.outcome }} · {{ step.message }}</li>{% endfor %}
   </ol>
+  {% endif %}
+  {% if publish_form %}
+  <p><a href="{% url 'browser_accounts' %}">Manage browser accounts</a></p>
+  <form method="post" action="{% url 'start_demo_publish' op.pk %}" class="flow">
+    {% csrf_token %}{{ publish_form.as_p }}
+    <div><button>Publish demo listing</button></div>
+  </form>
+  {% elif op.kind == 'demo_publish' or op.kind == 'demo_end' %}
+  <p><a href="{% url 'browser_accounts' %}#demo-listings">View demo listings</a></p>
   {% endif %}
 </section>

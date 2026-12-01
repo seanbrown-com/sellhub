@@ -28,6 +28,7 @@ from .providers.etsy import Etsy
 from .providers.reverb import Reverb
 from .recognition import identify
 from .workflow_demo import run_demo
+from .workflow_lifecycle import end_demo, publish_demo
 from .models import ListingState as LS
 
 logger = logging.getLogger(__name__)
@@ -214,6 +215,10 @@ def run_operation(op_id):
                 finish(op, OperationState.VERIFIED if passed else OperationState.FAILED,
                        "Demo dry run passed. No listing was submitted." if passed else "Demo dry run stopped at a failed step.",
                        result=steps)
+            elif op.kind == OperationKind.DEMO_PUBLISH:
+                publish_demo(op)
+            elif op.kind == OperationKind.DEMO_END:
+                end_demo(op)
             else:
                 item_task(op)
         except Freeze:
