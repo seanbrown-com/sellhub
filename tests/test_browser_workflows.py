@@ -7,9 +7,16 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from resale.models import BrowserWorkflowAccount, DemoMarketplaceListing, Listing, Operation, WorkflowVersion
+from resale.models import BrowserWorkflowAccount, BrowserWorkflowSession, DemoMarketplaceListing, Listing, Operation, WorkflowVersion
+from resale.providers.base import ProviderError
 from resale.tasks import run_operation
 from resale.workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, validate_document, workflow_digest
+from resale.workflow_sessions import save_session, storage_for
+
+
+@pytest.fixture(autouse=True)
+def private_workflow_key(settings):
+    settings.SECRET_KEY = "fixture-private-workflow-key-7d021d153ec948cca3c9df2f0cf42d95"
 
 
 @pytest.mark.parametrize(("step_index", "field", "value"), [
@@ -110,11 +117,33 @@ def finished_demo_test(client):
     client.post(reverse("import_workflow"), {"name": "Example", "content": json.dumps(EXAMPLE_WORKFLOW)})
     version = WorkflowVersion.objects.get()
     client.post(reverse("start_workflow_test", args=[version.pk]), {"fixture": "gpu"})
-    test = Operation.objects.get()
+    test = Operation.objects.get(kind="workflow_test")
     run_operation.apply(args=[str(test.pk)], throw=True)
     test.refresh_from_db()
     assert test.state == "verified", test.payload
     return test
+
+
+def connect_demo_account(client, account):
+    client.post(reverse("open_demo_browser", args=[account.pk]))
+    view = Operation.objects.get(kind="demo_open")
+    run_operation.apply(args=[str(view.pk)], throw=True)
+    view.refresh_from_db()
+    assert view.state == "verified", view.message
+    preview_url = reverse("demo_browser_preview", args=[view.pk])
+    preview = client.get(preview_url)
+    assert preview.headers["Content-Type"] == "image/png"
+    assert "no-store" in preview.headers["Cache-Control"]
+    assert preview.content.startswith(b"\x89PNG")
+    approval_path = reverse("approve_demo_browser", args=[view.pk])
+    first = client.post(approval_path)
+    assert client.post(approval_path).url == first.url
+    login = Operation.objects.get(kind="demo_login")
+    run_operation.apply(args=[str(login.pk)], throw=True)
+    login.refresh_from_db()
+    assert login.state == "verified", login.message
+    assert client.get(preview_url).status_code == 404
+    return BrowserWorkflowSession.objects.get(account=account)
 
 
 @pytest.mark.django_db
@@ -124,6 +153,9 @@ def test_verified_demo_publication_and_ending(owner_client, owner, django_user_m
     monkeypatch.setattr("resale.workflow_views.notify_worker", lambda: None)
     owner_client.post(reverse("add_browser_account"), {"marketplace": "demo_market", "label": "Demo seller"})
     account = BrowserWorkflowAccount.objects.get()
+    session = connect_demo_account(owner_client, account)
+    assert "sellhub_demo_seller" not in session.encrypted_state
+    assert storage_for(account, owner.pk, "publish")["cookies"][0]["name"] == "sellhub_demo_seller"
     test = finished_demo_test(owner_client)
     publish = reverse("start_demo_publish", args=[test.pk])
     assert owner_client.post(publish, {"account": account.pk}).url == reverse("workflow_run", args=[test.pk])
@@ -175,6 +207,7 @@ def test_live_account_and_revoked_demo_are_blocked(owner_client, owner, settings
     owner_client.post(publish, {"account": live.pk, "approved": "on"})
     assert Operation.objects.count() == 1
     demo = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="demo_market", label="Demo")
+    save_session(demo, {"cookies": [], "origins": []})
     owner_client.post(publish, {"account": demo.pk, "approved": "on"})
     op = Operation.objects.get(kind="demo_publish")
     owner_client.post(reverse("revoke_browser_account", args=[demo.pk]))
@@ -182,3 +215,29 @@ def test_live_account_and_revoked_demo_are_blocked(owner_client, owner, settings
     run_operation.apply(args=[str(op.pk)], throw=True)
     op.refresh_from_db()
     assert op.state == "failed" and not DemoMarketplaceListing.objects.exists()
+    assert not BrowserWorkflowSession.objects.filter(account=demo).exists()
+
+
+@pytest.mark.django_db
+def test_browser_storage_is_account_bound_and_expiring(owner_client, owner, django_user_model, settings, monkeypatch):
+    settings.BROWSER_WORKFLOW_DEMO_ENABLED = True
+    monkeypatch.setattr("resale.workflow_views.notify_worker", lambda: None)
+    account = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="demo_market", label="Demo")
+    copy = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="demo_market", label="Other")
+    save_session(account, {"cookies": [], "origins": []})
+    original = BrowserWorkflowSession.objects.get(account=account)
+    BrowserWorkflowSession.objects.create(account=copy, encrypted_state=original.encrypted_state,
+                                          expires_at=original.expires_at, verified_at=original.verified_at)
+    with pytest.raises(ProviderError, match="could not be read"):
+        storage_for(copy, owner.pk, "publish")
+    BrowserWorkflowSession.objects.filter(account=account).update(expires_at=timezone.now())
+    with pytest.raises(ProviderError, match="Connect the demo browser session again"):
+        storage_for(account, owner.pk, "publish")
+
+    owner_client.post(reverse("open_demo_browser", args=[account.pk]))
+    view = Operation.objects.get(kind="demo_open")
+    preview = reverse("demo_browser_preview", args=[view.pk])
+    approve = reverse("approve_demo_browser", args=[view.pk])
+    owner_client.force_login(django_user_model.objects.create_user("separate-demo-owner"))
+    assert owner_client.get(preview).status_code == 404
+    assert owner_client.post(approve).status_code == 404

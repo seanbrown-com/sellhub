@@ -1,11 +1,50 @@
+from base64 import b64encode
+
 from django.db import transaction
 from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
 
 from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Operation, OperationKind, OperationState
 from .operations import assert_lease, finish, locked
 from .providers.base import ProviderError
 from .workflow_capabilities import require_capability
-from .workflow_demo import DEMO_ITEMS, run_demo, submit_demo_end
+from .workflow_demo import DEMO_ITEMS, demo_sign_in, run_demo, submit_demo_end
+from .workflow_sessions import save_session, storage_for, view_expires_at
+
+
+def sign_in_view(op):
+    return Operation.objects.filter(pk=op.payload.get("view"), kind=OperationKind.DEMO_OPEN,
+                                    state=OperationState.VERIFIED, browser_account_id=op.browser_account_id,
+                                    owner_id=op.owner_id, payload__result__isnull=False).first()
+
+
+@sensitive_variables("data")
+def connect_demo(op):
+    account = op.browser_account
+    require_capability(account, op.owner_id, "connect")
+    approve = op.kind == OperationKind.DEMO_LOGIN
+    if approve:
+        view = sign_in_view(op)
+        if not view or view_expires_at(view) <= timezone.now():
+            raise ProviderError("Reopen the demo browser before continuing sign-in.")
+    elif view_expires_at(op) <= timezone.now():
+        raise ProviderError("The demo browser preview expired. Open it again.")
+    data = demo_sign_in(account, approve=approve)
+    with transaction.atomic():
+        account = BrowserWorkflowAccount.objects.select_for_update().get(pk=account.pk)
+        _, current = locked(op.pk)
+        assert_lease(current, op)
+        require_capability(account, op.owner_id, "connect")
+        if approve:
+            view.refresh_from_db()
+            if "result" not in view.payload or view_expires_at(view) <= timezone.now():
+                raise ProviderError("Reopen the demo browser before continuing sign-in.")
+            save_session(account, data)
+            view.payload = {}
+            view.save(update_fields=["payload"])
+            return finish(op, OperationState.VERIFIED, "Demo seller session verified and saved.")
+        return finish(op, OperationState.VERIFIED, "Demo browser ready. Continue to sign in.",
+                      result={"preview": b64encode(data).decode()})
 
 
 @transaction.atomic
@@ -26,8 +65,9 @@ def write_demo_result(op, action, *, fields=None, listing_id=None):
     return listing.pk
 
 
+@sensitive_variables("state")
 def publish_demo(op):
-    require_capability(op.browser_account, op.owner_id, "publish")
+    state = storage_for(op.browser_account, op.owner_id, "publish")
     version = op.workflow_version
     fixture = op.payload.get("fixture")
     if not version or version.definition.owner_id != op.owner_id or fixture not in DEMO_ITEMS:
@@ -40,7 +80,7 @@ def publish_demo(op):
     owned_listing = DemoMarketplaceListing.objects.filter(account=op.browser_account, publish_operation=op)
     results = []
     if not owned_listing.exists():
-        passed, results = run_demo(version, fixture, submit=True)
+        passed, results = run_demo(version, fixture, submit=True, account=op.browser_account, storage_state=state)
         if not passed:
             return finish(op, OperationState.FAILED, "Demo publication stopped at a failed step.", result=results)
         write_demo_result(op, "publish", fields=fields)
@@ -57,13 +97,14 @@ def publish_demo(op):
     return finish(op, OperationState.VERIFIED, "Demo listing created and verified.", result=results)
 
 
+@sensitive_variables("state")
 def end_demo(op):
-    require_capability(op.browser_account, op.owner_id, "end")
+    state = storage_for(op.browser_account, op.owner_id, "end")
     listing = DemoMarketplaceListing.objects.filter(pk=op.payload.get("listing_id"), account=op.browser_account).first()
     if not listing:
         raise ProviderError("The demo listing does not belong to this browser account.")
     if listing.ended_at is None:
-        submit_demo_end(listing)
+        submit_demo_end(listing, storage_state=state)
         write_demo_result(op, "end", listing_id=listing.pk)
     if not DemoMarketplaceListing.objects.filter(pk=listing.pk, account=op.browser_account,
                                                  ended_at__isnull=False).exists():

@@ -1,5 +1,6 @@
 import json
 import uuid
+from base64 import b64decode
 from copy import deepcopy
 
 from django import forms
@@ -7,6 +8,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -18,6 +20,7 @@ from .operations import IN_PROGRESS, enqueue
 from .tasks import notify_worker
 from .workflow_capabilities import capabilities
 from .workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, FIXTURES, MAX_DOCUMENT, validate_document, workflow_digest
+from .workflow_sessions import revoke_account, view_expires_at
 
 
 class WorkflowDocumentForm(forms.Form):
@@ -66,6 +69,7 @@ class DemoPublishForm(forms.Form):
         if settings.BROWSER_WORKFLOW_DEMO_ENABLED:
             self.fields["account"].queryset = BrowserWorkflowAccount.objects.filter(
                 owner=owner, marketplace=BrowserWorkflowAccount.DEMO, revoked_at__isnull=True,
+                browser_session__expires_at__gt=timezone.now(),
             ).order_by("label")
 
 
@@ -171,14 +175,16 @@ def start_workflow_test(request, pk):
 
 @never_cache
 def browser_accounts(request):
-    accounts = BrowserWorkflowAccount.objects.filter(owner=request.user).order_by("marketplace", "label")
+    accounts = BrowserWorkflowAccount.objects.filter(owner=request.user).select_related("browser_session")
     return render(request, "resale/browser_accounts.html", {
-        "accounts": [(account, capabilities(account)[0]) for account in accounts],
+        "accounts": [(account, capabilities(account)[0], "connect" in capabilities(account)[1])
+                     for account in accounts.order_by("marketplace", "label")],
         "account_form": BrowserAccountForm(),
         "demo_listings": DemoMarketplaceListing.objects.filter(account__owner=request.user).select_related(
-            "account",
+            "account__browser_session",
         ).order_by("-created_at")[:30],
         "demo_enabled": settings.BROWSER_WORKFLOW_DEMO_ENABLED,
+        "now": timezone.now(),
     })
 
 
@@ -199,8 +205,69 @@ def add_browser_account(request):
 @never_cache
 def revoke_browser_account(request, pk):
     account = get_object_or_404(BrowserWorkflowAccount, pk=pk, owner=request.user)
-    BrowserWorkflowAccount.objects.filter(pk=account.pk, revoked_at__isnull=True).update(revoked_at=timezone.now())
+    revoke_account(account)
     return redirect("browser_accounts")
+
+
+@require_POST
+@never_cache
+@transaction.atomic
+def open_demo_browser(request, pk):
+    account = get_object_or_404(BrowserWorkflowAccount.objects.select_for_update(), pk=pk, owner=request.user)
+    if "connect" not in capabilities(account)[1]:
+        raise Http404
+    jobs = Operation.objects.filter(owner=request.user, browser_account=account,
+                                    kind__in=[OperationKind.DEMO_OPEN, OperationKind.DEMO_LOGIN])
+    op = jobs.filter(state__in=IN_PROGRESS).order_by("-created_at").first()
+    if op is None:
+        jobs.filter(kind=OperationKind.DEMO_OPEN).update(payload={})
+        op = enqueue(request.user, OperationKind.DEMO_OPEN, f"workflow-demo-open:{uuid.uuid4()}", browser_account=account)
+        notify_worker()
+    return redirect("demo_browser", pk=op.pk)
+
+
+def owned_browser_job(request, pk):
+    job = get_object_or_404(Operation.objects.select_related("browser_account"), pk=pk, owner=request.user,
+                            browser_account__owner=request.user, kind__in=[OperationKind.DEMO_OPEN, OperationKind.DEMO_LOGIN])
+    if "connect" not in capabilities(job.browser_account)[1]:
+        raise Http404
+    return job
+
+
+def available_preview(op):
+    if op.kind == OperationKind.DEMO_OPEN and op.state == OperationState.VERIFIED and view_expires_at(op) > timezone.now():
+        return op.payload.get("result", {}).get("preview")
+    return None
+
+
+@never_cache
+def demo_browser(request, pk):
+    op = owned_browser_job(request, pk)
+    template = "resale/demo_browser_status.html" if request.headers.get("HX-Request") == "true" else "resale/demo_browser.html"
+    return render(request, template, {"op": op, "working": op.state in IN_PROGRESS, "preview": bool(available_preview(op))})
+
+
+@never_cache
+def demo_browser_preview(request, pk):
+    preview = available_preview(owned_browser_job(request, pk))
+    if not preview:
+        raise Http404
+    return HttpResponse(b64decode(preview), content_type="image/png")
+
+
+@require_POST
+@never_cache
+@transaction.atomic
+def approve_demo_browser(request, pk):
+    view = owned_browser_job(request, pk)
+    account = BrowserWorkflowAccount.objects.select_for_update().get(pk=view.browser_account_id)
+    view.refresh_from_db()
+    if "connect" not in capabilities(account)[1] or not available_preview(view):
+        raise Http404
+    op = enqueue(request.user, OperationKind.DEMO_LOGIN, f"workflow-demo-login:{view.pk}",
+                 browser_account=account, payload={"view": str(view.pk)})
+    notify_worker()
+    return redirect("demo_browser", pk=op.pk)
 
 
 @require_POST
@@ -229,6 +296,10 @@ def start_demo_end(request, pk):
                                pk=pk, account__owner=request.user)
     if "end" not in capabilities(listing.account)[1]:
         messages.error(request, "This browser account is ineligible for demo endings.")
+        return redirect("browser_accounts")
+    session = getattr(listing.account, "browser_session", None)
+    if not session or session.expires_at <= timezone.now():
+        messages.error(request, "Connect the demo browser session again before ending the listing.")
         return redirect("browser_accounts")
     op = enqueue(request.user, OperationKind.DEMO_END, f"workflow-demo-end:{listing.pk}",
                  workflow_version=listing.publish_operation.workflow_version, browser_account=listing.account,

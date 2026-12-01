@@ -79,6 +79,8 @@ class OperationKind(models.TextChoices):
     WORKFLOW_TEST = "workflow_test", "Browser workflow dry run"
     DEMO_PUBLISH = "demo_publish", "Publish demo listing"
     DEMO_END = "demo_end", "End demo listing"
+    DEMO_OPEN = "demo_open", "Open demo browser"
+    DEMO_LOGIN = "demo_login", "Connect demo browser session"
 
 
 def money(**options):
@@ -320,6 +322,13 @@ class WorkflowVersion(models.Model):
     class Meta:
         ordering = ["-revision"]
         constraints = [models.UniqueConstraint(fields=["definition", "revision"], name="unique_workflow_revision")]
+
+
+class BrowserWorkflowSession(models.Model):
+    account = models.OneToOneField(BrowserWorkflowAccount, on_delete=models.CASCADE, related_name="browser_session")
+    encrypted_state = models.TextField()
+    verified_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
 
 
 class Operation(models.Model):

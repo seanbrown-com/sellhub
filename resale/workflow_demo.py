@@ -6,14 +6,18 @@ from urllib.parse import parse_qs
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.template.loader import render_to_string
+from django.views.decorators.debug import sensitive_variables
 from PIL import Image
 
 from .providers.base import ProviderError
 from .workflow_schema import DEMO_ORIGIN, DEMO_PATH, validate_document, workflow_digest
+from .workflow_sessions import demo_cookie, demo_identity_matches
 
 
 DEMO_URL = DEMO_ORIGIN + DEMO_PATH
 PUBLISH_URL = DEMO_ORIGIN + "/sell/publish"
+SIGNIN_URL = DEMO_ORIGIN + "/seller/sign-in"
+IDENTITY_URL = DEMO_ORIGIN + "/seller/session"
 DEMO_FIELDS = {"title": "title", "description": "description", "price": "price_usd", "category": "category_code",
                "condition": "condition_code"}
 DEMO_ITEMS = {
@@ -97,7 +101,8 @@ def run_step(page, step, values, *, submit):
 
 
 @contextmanager
-def offline_browser(handler):
+@sensitive_variables("storage_state")
+def offline_browser(handler, *, storage_state=None):
     if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
         raise ProviderError("Browser workflow testing is disabled on this installation.")
     try:
@@ -118,7 +123,10 @@ def offline_browser(handler):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=settings.BROWSER_WORKFLOW_CHROMIUM,
                                                   timeout=10_000, env=browser_env)
-            context = browser.new_context(offline=True, accept_downloads=False, service_workers="block")
+            context = browser.new_context(
+                offline=True, accept_downloads=False, service_workers="block",
+                storage_state=storage_state, viewport={"width": 720, "height": 380},
+            )
             try:
                 context.route("**/*", serve_demo)
                 page = context.new_page()
@@ -131,7 +139,8 @@ def offline_browser(handler):
         raise ProviderError("The local Chromium browser could not finish this run.") from None
 
 
-def run_demo(version, fixture, *, submit=False):
+@sensitive_variables("storage_state")
+def run_demo(version, fixture, *, submit=False, account=None, storage_state=None):
     try:
         document = validate_document(version.document)
     except ValidationError:
@@ -148,6 +157,8 @@ def run_demo(version, fixture, *, submit=False):
     def handle(route):
         nonlocal posted
         request = route.request
+        if submit and (account is None or not demo_identity_matches(request.header_value("cookie"), account)):
+            return False
         if request.method == "GET" and request.url == DEMO_URL and request.resource_type == "document":
             route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
             return True
@@ -159,7 +170,7 @@ def run_demo(version, fixture, *, submit=False):
         return False
 
     results = []
-    with offline_browser(handle) as (page, blocked, browser_error):
+    with offline_browser(handle, storage_state=storage_state) as (page, blocked, browser_error):
         for step in document["steps"]:
             action = step["action"]
             skipped = action == "verify" or (not submit and step.get("safety_class") == "final_submit")
@@ -179,14 +190,18 @@ def run_demo(version, fixture, *, submit=False):
     return True, results
 
 
-def submit_demo_end(listing):
+@sensitive_variables("storage_state")
+def submit_demo_end(listing, *, storage_state):
     url = DEMO_ORIGIN + f"/listings/{listing.pk}/end"
+    account = listing.account
     html = render_to_string("resale/workflow_demo_end.html", {"listing": listing})
     posted = False
 
     def handle(route):
         nonlocal posted
         request = route.request
+        if not demo_identity_matches(request.header_value("cookie"), account):
+            return False
         if request.url == url and request.method == "GET":
             route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
             return True
@@ -197,7 +212,7 @@ def submit_demo_end(listing):
                 return True
         return False
 
-    with offline_browser(handle) as (page, blocked, browser_error):
+    with offline_browser(handle, storage_state=storage_state) as (page, blocked, browser_error):
         try:
             page.goto(url, wait_until="domcontentloaded")
             page.get_by_role("button", name="End demo listing", exact=True).click()
@@ -205,3 +220,44 @@ def submit_demo_end(listing):
             raise ProviderError("The browser could not submit the demo ending.") from None
         if not posted or blocked or page.url != url:
             raise ProviderError("The demo marketplace could not confirm the ending request.")
+
+
+def demo_sign_in(account, *, approve):
+    html = render_to_string("resale/workflow_demo_signin.html")
+
+    def handle(route):
+        request = route.request
+        if request.url == SIGNIN_URL and request.method == "GET":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return True
+        if approve and request.url == SIGNIN_URL and request.method == "POST":
+            route.fulfill(status=200, headers={"Set-Cookie": demo_cookie(account)},
+                          content_type="text/html", body="<h1>Demo sign-in received</h1>")
+            return True
+        if (approve and request.url == IDENTITY_URL and request.method == "GET"
+                and demo_identity_matches(request.header_value("cookie"), account)):
+            route.fulfill(status=200, content_type="text/html", body="<h1>Demo seller verified</h1>")
+            return True
+        return False
+
+    with offline_browser(handle) as (page, blocked, browser_error):
+        try:
+            page.goto(SIGNIN_URL, wait_until="domcontentloaded", timeout=8_000)
+        except browser_error:
+            raise ProviderError("The demo sign-in page could not be opened.") from None
+        if approve:
+            try:
+                page.get_by_role("button", name="Continue as demo seller", exact=True).click(timeout=5_000)
+                page.get_by_role("heading", name="Demo sign-in received", exact=True).wait_for(timeout=5_000)
+            except browser_error:
+                raise ProviderError("The demo marketplace did not confirm sign-in.") from None
+            try:
+                page.goto(IDENTITY_URL, wait_until="domcontentloaded", timeout=8_000)
+            except browser_error:
+                raise ProviderError("The demo seller session could not be verified.") from None
+            if blocked or page.get_by_role("heading", name="Demo seller verified", exact=True).count() != 1:
+                raise ProviderError("The demo seller session could not be verified.")
+            return page.context.storage_state()
+        if blocked or page.url != SIGNIN_URL:
+            raise ProviderError("The demo browser preview could not be opened.")
+        return page.screenshot(type="png")

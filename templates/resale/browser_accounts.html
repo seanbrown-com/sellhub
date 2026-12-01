@@ -14,10 +14,18 @@
   </section>
   <section class="panel">
     <h2>Registered accounts</h2>
-    {% for account, status in accounts %}
+    {% for account, status, can_connect in accounts %}
     <article class="listing">
       <strong>{{ account.label }}</strong> · {{ account.get_marketplace_display }}
       <p>{{ status }}</p>
+      {% if can_connect %}
+      {% if account.browser_session.expires_at > now %}
+      <p>Demo session verified · Expires {{ account.browser_session.expires_at|date:"M j, Y H:i" }}</p>
+      {% else %}<p>Connect a demo browser session to publish or end listings.</p>{% endif %}
+      <form method="post" action="{% url 'open_demo_browser' account.pk %}">
+        {% csrf_token %}<button>Open demo browser</button>
+      </form>
+      {% endif %}
       {% if not account.revoked_at %}
       <form method="post" action="{% url 'revoke_browser_account' account.pk %}">
         {% csrf_token %}<button>Revoke account</button>
@@ -33,7 +41,7 @@
       <strong>{{ listing.title }}</strong> · {{ listing.account.label }}
       <p>{% if listing.ended_at %}Ended · {{ listing.ended_at|date:"M j, Y H:i" }}{% else %}Active demo listing{% endif %}</p>
       <p><a href="{% url 'workflow_run' listing.publish_operation_id %}">Publication evidence</a></p>
-      {% if demo_enabled and not listing.ended_at and not listing.account.revoked_at %}
+      {% if demo_enabled and not listing.ended_at and not listing.account.revoked_at and listing.account.browser_session.expires_at > now %}
       <form method="post" action="{% url 'start_demo_end' listing.pk %}">
         {% csrf_token %}<button>End demo listing</button>
       </form>

@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block title %}Demo browser · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<div class="page-title"><div><h1>Demo browser</h1><p class="muted">{{ op.browser_account.label }}</p></div></div>
+{% include 'resale/demo_browser_status.html' %}
+{% endblock %}

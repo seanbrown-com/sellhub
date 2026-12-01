@@ -1,0 +1,12 @@
+<section class="panel flow" id="demo-browser-status"{% if working %} hx-get="{% url 'demo_browser' op.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  {% if working %}<p role="status">{{ op.get_kind_display }} · {{ op.get_state_display }}</p>{% endif %}
+  {% if op.message %}<p role="status">{{ op.message }}</p>{% endif %}
+  {% if preview %}
+  <img class="browser-preview" src="{% url 'demo_browser_preview' op.pk %}" alt="Preview of the demo marketplace sign-in page">
+  <form method="post" action="{% url 'approve_demo_browser' op.pk %}">
+    {% csrf_token %}<button class="primary">Continue as demo seller</button>
+  </form>
+  {% elif not working %}
+  <p><a href="{% url 'browser_accounts' %}">Return to browser accounts</a></p>
+  {% endif %}
+</section>
