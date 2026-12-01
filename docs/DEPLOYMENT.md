@@ -17,17 +17,17 @@ apt-get install -y git ca-certificates
 
 ## Install
 
-Clone the development branch into `/opt/sellhub` from a remote that has it, or transfer it as a Git bundle. Use an account that owns the checkout and can access the guest Docker daemon. When the branch is only on your Mac, create and copy a bundle from the local Sell Hub repository:
+Clone `main` into `/opt/sellhub` from a remote that has it, or transfer it as a Git bundle. Use an account that owns the checkout and can access the guest Docker daemon. When the branch is only on your Mac, create and copy a bundle from the local Sell Hub repository:
 
 ```sh
-git bundle create /tmp/sellhub-staging.bundle codex/django-resale-manager
+git bundle create /tmp/sellhub-staging.bundle main
 scp /tmp/sellhub-staging.bundle YOUR_GUEST:/tmp/
 ```
 
 Then run in the guest:
 
 ```sh
-git clone -b codex/django-resale-manager /tmp/sellhub-staging.bundle /opt/sellhub
+git clone -b main /tmp/sellhub-staging.bundle /opt/sellhub
 cd /opt/sellhub
 ./deploy/install.sh
 ```
@@ -139,17 +139,17 @@ Confirm that the staging item is in the restored database and `check_media` veri
 
 ## Upgrade
 
-Choose a reviewed commit, tag, or remote-tracking ref that descends from the installed revision. The updater fetches from `origin`, takes a verified backup, switches to that commit, builds images, runs migrations and checks the live HTTPS health endpoint. It preserves `.env` and persists database, media and TLS volumes. The app is down during the backup and rebuild, so allow a maintenance window.
+Choose a reviewed commit, tag, or remote branch that descends from the installed revision. The updater fetches from `origin` and resolves branch names like `main` to the corresponding `origin` branch when it exists. Use `refs/heads/main` for an explicit local branch or `refs/tags/<tag>` for an explicit tag. The updater takes a verified backup, switches to the chosen commit, builds images, runs migrations and checks the live HTTPS health endpoint. It preserves `.env` and persists database, media and TLS volumes. The app is down during the backup and rebuild, so allow a maintenance window.
 
 ```sh
 cd /opt/sellhub
-./deploy/upgrade.sh origin/codex/django-resale-manager /var/backups/sellhub
+./deploy/upgrade.sh origin/main /var/backups/sellhub
 ```
 
 With a bundle-based installation, create and transfer a fresh bundle as above. Fetch its branch in the guest and upgrade to the fetched commit:
 
 ```sh
-git fetch /tmp/sellhub-staging.bundle refs/heads/codex/django-resale-manager
+git fetch /tmp/sellhub-staging.bundle refs/heads/main
 ./deploy/upgrade.sh --no-fetch FETCH_HEAD /var/backups/sellhub
 ```
 

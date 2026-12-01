@@ -56,13 +56,28 @@ test -z "$(git status --porcelain)" || fail "The checkout has local changes. Com
 previous=$(git rev-parse HEAD)
 if [ "$fetch" -eq 1 ]; then
     git fetch --tags origin
+    case "$reference" in
+        refs/*|origin/*) ;;
+        *)
+            tracking_ref="refs/remotes/origin/$reference"
+            if git show-ref --verify --quiet "$tracking_ref"; then
+                # Preserve explicit revisions and prefer origin for local or remote-only branch names.
+                symbolic_ref=$(git rev-parse --symbolic-full-name --verify --end-of-options "$reference" 2>/dev/null) ||
+                    symbolic_ref="refs/heads/$reference"
+                if [ "$symbolic_ref" = "refs/heads/$reference" ]; then
+                    reference=$tracking_ref
+                fi
+            fi
+            ;;
+    esac
 fi
 target=$(git rev-parse --verify --end-of-options "$reference^{commit}") || fail "Cannot resolve the requested Git ref."
 if [ "$previous" = "$target" ]; then
     printf 'Checkout is already at source revision %s. Use docker compose ps to check service status.\n' "$target"
     exit 0
 fi
-git merge-base --is-ancestor "$previous" "$target" || fail "The requested release must descend from the installed revision."
+git merge-base --is-ancestor "$previous" "$target" ||
+    fail "The requested release $reference ($target) must descend from the installed revision ($previous)."
 
 compose config --quiet
 services=$(running_app_services)
