@@ -1,0 +1,39 @@
+{% load l10n %}
+<section class="panel flow" id="recording-status"{% if working %} hx-get="{% url 'workflow_recording' recording.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  {% if expired %}
+  <p role="status">The recording expired. Open a new recording from Browser accounts.</p>
+  {% elif working %}
+  <p role="status">Loading the next recording frame.</p>
+  {% elif job.state == "failed" %}
+  <p role="status">{{ job.message }}</p>
+  <form method="post" action="{% url 'recording_action' recording.pk %}">
+    {% csrf_token %}<input type="hidden" name="frame" value="{{ job.pk }}">
+    <button name="action" value="retry">Retry step</button>
+  </form>
+  {% elif result %}
+  {% if result.controls %}
+  <p>Click a field to apply the demo item's value. Capture all fields before clicking Publish.</p>
+  {% endif %}
+  <form class="browser-frame" method="post" action="{% url 'recording_action' recording.pk %}">
+    {% csrf_token %}<input type="hidden" name="frame" value="{{ job.pk }}">
+    <img class="browser-preview" src="{% url 'recording_frame' recording.pk job.pk %}" alt="Preview of the demo listing form">
+    {% for control in result.controls %}
+    <button type="submit" class="browser-preview-control" name="control" value="{{ control.key }}"
+            aria-label="Record {{ control.label }}"
+            style="left:{{ control.left|unlocalize }}%;top:{{ control.top|unlocalize }}%;width:{{ control.width|unlocalize }}%;height:{{ control.height|unlocalize }}%"></button>
+    {% endfor %}
+  </form>
+  {% endif %}
+  <div>
+    <h2>Captured steps</h2>
+    {% if recorded %}
+    <ol>{% for step in recorded %}<li>{{ step }}</li>{% endfor %}</ol>
+    {% else %}<p>No steps captured yet.</p>{% endif %}
+  </div>
+  {% if name_form %}
+  <form method="post" action="{% url 'save_recording' recording.pk %}" class="flow">
+    {% csrf_token %}{{ name_form.as_p }}
+    <div><button class="primary">Save recorded draft</button></div>
+  </form>
+  {% endif %}
+</section>

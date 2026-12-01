@@ -11,7 +11,7 @@ def capabilities(account):
         return "Permission review required", frozenset()
     if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
         return "Local demo disabled", frozenset()
-    return "Demo eligible", frozenset({"connect", "publish", "end"})
+    return "Demo eligible", frozenset({"connect", "record", "publish", "end"})
 
 
 def require_capability(account, owner_id, action):

@@ -29,6 +29,7 @@ from .providers.reverb import Reverb
 from .recognition import identify
 from .workflow_demo import run_demo
 from .workflow_lifecycle import connect_demo, end_demo, publish_demo
+from .workflow_recording import record_demo
 from .models import ListingState as LS
 
 logger = logging.getLogger(__name__)
@@ -221,6 +222,8 @@ def run_operation(op_id):
                 end_demo(op)
             elif op.kind in (OperationKind.DEMO_OPEN, OperationKind.DEMO_LOGIN):
                 connect_demo(op)
+            elif op.kind == OperationKind.DEMO_RECORD:
+                record_demo(op)
             else:
                 item_task(op)
         except Freeze:

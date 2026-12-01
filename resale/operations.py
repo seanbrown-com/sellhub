@@ -23,11 +23,11 @@ LEASE = timedelta(seconds=300)
 
 
 def enqueue(owner, kind, key, *, item=None, listing=None, sale=None, workflow_version=None,
-            browser_account=None, payload=None, manual=False):
+            browser_account=None, recording=None, payload=None, manual=False):
     return Operation.objects.get_or_create(key=key, defaults={
         "owner": owner, "kind": kind, "item": item, "listing": listing, "sale": sale,
         "workflow_version": workflow_version,
-        "browser_account": browser_account,
+        "browser_account": browser_account, "recording": recording,
         "revision": item.revision if item else 0, "payload": payload or {},
         "state": OperationState.MANUAL if manual else OperationState.QUEUED,
         "next_at": None if manual else timezone.now(),

@@ -2,26 +2,43 @@
 <html lang="en">
 <meta charset="utf-8">
 <title>Demo marketplace</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px 22px; background: #eef5f0; color: #183725; font: 15px system-ui; }
+  h1 { font-size: 24px; margin: 0 0 10px; }
+  form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; padding: 12px 14px; background: white;
+         border-radius: 10px; align-items: start; }
+  label { display: grid; gap: 3px; font-weight: 600; }
+  input, select, textarea { width: 100%; min-height: 28px; padding: 3px 6px; font: inherit; font-weight: 400;
+                            border: 1px solid #88a293; border-radius: 5px; }
+  textarea { height: 35px; resize: none; }
+  .actions { display: flex; gap: 8px; align-items: center; grid-column: 1 / -1; min-height: 37px; }
+  button { border-radius: 6px; padding: 7px 12px; background: #dfece2; color: #183725; border: 0; font: inherit; }
+  button[type=submit] { background: #225d3c; color: white; }
+  p { margin: 0; }
+</style>
 <h1>New demo listing</h1>
 <form method="post" action="/sell/publish">
   <label>Title <input name="title" data-demo-field="text" required></label>
   <label>Description <textarea name="description" data-demo-field="text" required></textarea></label>
   <label>Price <input name="price" data-demo-field="text" required></label>
-  <label for="category">Category</label>
+  <div><label for="category">Category</label>
   <select id="category" name="category" data-demo-field="choice" required>
     <option value="">Select a category</option>
     <option value="gear">Music gear</option>
     <option value="electronics">Electronics</option>
     <option value="clothing">Clothing</option>
-  </select>
-  <label for="condition">Condition</label>
+  </select></div>
+  <div><label for="condition">Condition</label>
   <select id="condition" name="condition" data-demo-field="choice" required>
     <option value="">Select a condition</option>
     <option value="used">Used</option>
-  </select>
+  </select></div>
   <label>Photos <input type="file" name="photos" data-testid="photos" accept="image/png" required></label>
-  <button type="button" data-demo-draft-action="preview" onclick="this.nextElementSibling.hidden = false">Preview</button>
-  <p hidden data-testid="preview">Review demo listing</p>
-  <button type="submit">Publish</button>
+  <div class="actions">
+    <button type="button" data-demo-draft-action="preview" onclick="this.nextElementSibling.hidden = false">Preview</button>
+    <p hidden data-testid="preview">Review demo listing</p>
+    <button type="submit">Publish</button>
+  </div>
 </form>
 </html>

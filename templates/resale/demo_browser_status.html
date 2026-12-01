@@ -1,3 +1,4 @@
+{% load l10n %}
 <section class="panel flow" id="demo-browser-status"{% if working %} hx-get="{% url 'demo_browser' op.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   {% if working %}<p role="status">{{ op.get_kind_display }} · {{ op.get_state_display }}</p>{% endif %}
   {% if op.message %}<p role="status">{{ op.message }}</p>{% endif %}
@@ -7,7 +8,7 @@
     <img class="browser-preview" src="{% url 'demo_browser_preview' op.pk %}" alt="Preview of the demo marketplace sign-in page">
     {% if control %}
     <button type="submit" class="browser-preview-control" aria-label="Continue as demo seller"
-            style="left:{{ control.left }}%;top:{{ control.top }}%;width:{{ control.width }}%;height:{{ control.height }}%"></button>
+            style="left:{{ control.left|unlocalize }}%;top:{{ control.top|unlocalize }}%;width:{{ control.width|unlocalize }}%;height:{{ control.height|unlocalize }}%"></button>
     {% else %}<button type="submit" class="primary">Continue as demo seller</button>{% endif %}
   </form>
   {% elif not working %}

@@ -7,7 +7,10 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from resale.models import BrowserWorkflowAccount, BrowserWorkflowSession, DemoMarketplaceListing, Listing, Operation, WorkflowVersion
+from resale.models import (
+    BrowserWorkflowAccount, BrowserWorkflowSession, DemoMarketplaceListing, Listing, Operation,
+    WorkflowRecording, WorkflowVersion,
+)
 from resale.providers.base import ProviderError
 from resale.workflow_demo import offline_browser
 from resale.tasks import run_operation
@@ -256,3 +259,71 @@ def test_browser_storage_is_account_bound_and_expiring(owner_client, owner, djan
     owner_client.force_login(django_user_model.objects.create_user("separate-demo-owner"))
     assert owner_client.get(preview).status_code == 404
     assert owner_client.post(approve).status_code == 404
+
+
+@pytest.mark.django_db
+def test_demo_recorder_captures_controls_and_saves_a_runnable_draft(
+    owner_client, owner, django_user_model, settings, monkeypatch,
+):
+    pytest.importorskip("playwright.sync_api")
+    settings.BROWSER_WORKFLOW_DEMO_ENABLED = True
+    monkeypatch.setattr("resale.workflow_views.notify_worker", lambda: None)
+    monkeypatch.setattr("resale.workflow_recording_views.notify_worker", lambda: None)
+    account = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="demo_market", label="Demo seller")
+    connect_demo_account(owner_client, account)
+    start = reverse("start_recording", args=[account.pk])
+    location = owner_client.post(start, {"fixture": "clothing"}).url
+    assert owner_client.post(start, {"fixture": "clothing"}).url == location
+    recording = WorkflowRecording.objects.get(account=account)
+    action = reverse("recording_action", args=[recording.pk])
+    save = reverse("save_recording", args=[recording.pk])
+    assert owner_client.post(save, {"name": "Too soon"}).status_code == 404
+
+    def finish_frame():
+        op = recording.jobs.latest("created_at")
+        run_operation.apply(args=[str(op.pk)], throw=True)
+        op.refresh_from_db()
+        assert op.state == "verified", op.message
+        return op
+
+    frame = finish_frame()
+    initial_frame = reverse("recording_frame", args=[recording.pk, frame.pk])
+    result = owner_client.get(initial_frame)
+    assert result.status_code == 200 and result.content.startswith(b"\x89PNG")
+    assert "no-store" in result.headers["Cache-Control"]
+    outsider = Client()
+    outsider.force_login(django_user_model.objects.create_user("other-recording-owner"))
+    assert outsider.get(location).status_code == 404
+    assert outsider.get(initial_frame).status_code == 404
+    assert outsider.post(action, {"frame": str(frame.pk), "control": "title"}).status_code == 404
+    assert owner_client.post(action, {"frame": str(frame.pk), "control": "publish"}).status_code == 404
+    assert owner_client.post(action, {"frame": str(frame.pk), "control": "password"}).status_code == 404
+
+    events = ["price", "title", "description", "category", "condition", "photos", "preview", "publish"]
+    for event in events:
+        data = {"frame": str(frame.pk), "control": event}
+        assert owner_client.post(action, data).status_code == 302
+        assert owner_client.post(action, data).status_code == 302
+        frame = finish_frame()
+
+    assert owner_client.get(initial_frame).status_code == 404
+    recording.refresh_from_db()
+    assert recording.events == events
+    assert recording.jobs.count() == 1 + len(events)
+    assert not DemoMarketplaceListing.objects.exists()
+    draft = owner_client.post(save, {"name": "Clothing workflow"})
+    assert draft.url == owner_client.post(save, {"name": "Duplicate"}).url
+    recording.refresh_from_db()
+    version = recording.version
+    assert version.definition.name == "Clothing workflow"
+    assert [step["id"] for step in version.document["steps"]] == ["open_form", *events, "readback"]
+    assert version.document["steps"][1]["bind"] == "listing.price_usd"
+    assert "38.00" not in json.dumps(version.document)
+    assert not any(job.payload for job in recording.jobs.all())
+
+    owner_client.post(reverse("start_workflow_test", args=[version.pk]), {"fixture": "gpu"})
+    dry_run = Operation.objects.get(kind="workflow_test")
+    run_operation.apply(args=[str(dry_run.pk)], throw=True)
+    dry_run.refresh_from_db()
+    assert dry_run.state == "verified", dry_run.payload
+    assert dry_run.payload["result"][-2]["outcome"] == "Skipped"

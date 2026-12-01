@@ -185,6 +185,7 @@ def browser_accounts(request):
         ).order_by("-created_at")[:30],
         "demo_enabled": settings.BROWSER_WORKFLOW_DEMO_ENABLED,
         "now": timezone.now(),
+        "recording_fixtures": FIXTURES.items(),
     })
 
 

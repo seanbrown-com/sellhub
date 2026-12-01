@@ -52,6 +52,19 @@ def find_locator(page, rule):
     return page.get_by_test_id(value)
 
 
+def viewport_bounds(locator):
+    box = locator.bounding_box()
+    if (box is None or box["x"] < 0 or box["y"] < 0 or box["x"] + box["width"] > VIEWPORT["width"]
+            or box["y"] + box["height"] > VIEWPORT["height"]):
+        return None
+    return {
+        "left": round(box["x"] * 100 / VIEWPORT["width"], 2),
+        "top": round(box["y"] * 100 / VIEWPORT["height"], 2),
+        "width": round(box["width"] * 100 / VIEWPORT["width"], 2),
+        "height": round(box["height"] * 100 / VIEWPORT["height"], 2),
+    }
+
+
 def run_step(page, step, values, *, submit):
     action = step["action"]
     if action == "navigate":
@@ -269,13 +282,7 @@ def demo_sign_in(account, *, approve):
             return page.context.storage_state()
         if blocked or page.url != SIGNIN_URL:
             raise ProviderError("The demo browser preview could not be opened.")
-        box = page.get_by_role("button", name="Continue as demo seller", exact=True).bounding_box()
-        if box is None:
+        control = viewport_bounds(page.get_by_role("button", name="Continue as demo seller", exact=True))
+        if control is None:
             raise ProviderError("The sign-in control could not be displayed in the preview.")
-        control = {
-            "left": round(box["x"] * 100 / VIEWPORT["width"]),
-            "top": round(box["y"] * 100 / VIEWPORT["height"]),
-            "width": round(box["width"] * 100 / VIEWPORT["width"]),
-            "height": round(box["height"] * 100 / VIEWPORT["height"]),
-        }
         return page.screenshot(type="png"), control

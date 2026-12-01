@@ -21,6 +21,13 @@
       {% if can_connect %}
       {% if account.browser_session.expires_at > now %}
       <p>Demo session verified · Expires {{ account.browser_session.expires_at|date:"M j, Y H:i" }}</p>
+      <form method="post" action="{% url 'start_recording' account.pk %}" class="flow">
+        {% csrf_token %}
+        <label>Demo item
+          <select name="fixture">{% for key, label in recording_fixtures %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select>
+        </label>
+        <div><button>Record demo workflow</button></div>
+      </form>
       {% else %}<p>Connect a demo browser session to publish or end listings.</p>{% endif %}
       <form method="post" action="{% url 'open_demo_browser' account.pk %}">
         {% csrf_token %}<button>Open demo browser</button>

@@ -1,0 +1,7 @@
+{% extends 'base.html' %}
+{% block title %}Record demo workflow · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<div class="page-title"><div><h1>Record demo workflow</h1><p class="muted">{{ recording.account.label }}</p></div></div>
+{% include 'resale/recording_status.html' %}
+{% endblock %}

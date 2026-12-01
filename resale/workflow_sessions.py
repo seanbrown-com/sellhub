@@ -86,4 +86,4 @@ def revoke_account(account):
         account.revoked_at = timezone.now()
         account.save(update_fields=["revoked_at"])
     BrowserWorkflowSession.objects.filter(account=account).delete()
-    Operation.objects.filter(browser_account=account, kind=OperationKind.DEMO_OPEN).update(payload={})
+    Operation.objects.filter(browser_account=account, kind__in=[OperationKind.DEMO_OPEN, OperationKind.DEMO_RECORD]).update(payload={})

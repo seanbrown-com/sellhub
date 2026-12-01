@@ -18,6 +18,15 @@ Sign in, save the example workflow, choose a demo item, and click **Run dry test
 
 To revise a locator, use **Import a revised workflow** and test the new version. Use Playwright Codegen on approved test pages to gather locator candidates, then translate the selected steps into the example JSON structure. [Playwright Codegen documentation](https://playwright.dev/python/docs/codegen)
 
+## Record a workflow in Sell Hub
+
+1. Connect a demo seller under **Browser accounts and demo listings**. Choose a demo item and click **Record demo workflow**.
+2. Click the fields in the listing preview. Each click applies a fixture value and captures the corresponding field binding. Use **Preview** if you want it included. Captured steps appear in the order you chose.
+3. Click **Publish** in the preview after capturing all fields. The recorder checks the filled form and records the publish step without submitting. Name the workflow and click **Save recorded draft**.
+4. Review the recorded bindings and run a dry test with a different demo item. The draft uses that item's values. You can also revise the draft through the workflow editor.
+
+Recordings expire after 20 minutes. Saving a draft clears its preview frames. The recorder stores an ordered list of supported controls and bindings, independent of the demo values shown in the preview.
+
 ## Test publication and ending
 
 Under **Browser accounts and demo listings**, add an account for **Demo marketplace**. Click **Open demo browser** to load the Playwright preview in Sell Hub. Click **Continue as demo seller** inside the preview to confirm sign-in. The runner independently checks the demo identity and saves the browser session encrypted for that account. Previews expire after five minutes, and demo sessions expire after two hours. Reopen the browser to connect again after expiry. [Playwright authentication state](https://playwright.dev/python/docs/auth)
@@ -46,10 +55,10 @@ Sign in to Sell Hub over HTTPS and follow the demo flow above. The application w
 
 ## Scope and rollout
 
-Browser runs are available in opted-in local development and Docker Compose deployments. The importer and runner accept the bundled demo marketplace. Chromium receives synthetic forms and fixture values, with page network requests blocked. The preview supports one demo sign-in control. Real seller accounts can be registered by marketplace and label and are marked **Permission review required**.
+Browser runs are available in opted-in local development and Docker Compose deployments. The importer and runner accept the bundled demo marketplace. Chromium receives synthetic forms and fixture values, with page network requests blocked. The demo recorder supports the listing form and restores progress from the captured steps for each frame. Real seller accounts can be registered by marketplace and label and are marked **Permission review required**.
 
-The next phases add a live interactive viewer for permitted seller sign-in, site- and action-specific permission evidence, and the recorder. Inbox sync has a separate read-only rollout with its own site/account permission, scheduling, and deduplication. Existing API adapters and assisted workflows remain available through their current screens.
+The next phases add a live interactive viewer for permitted seller sign-in and extend recording to authorized sites and actions. Inbox sync has a separate read-only rollout with its own site/account permission, scheduling, and deduplication. Existing API adapters and assisted workflows remain available through their current screens.
 
 ## Verification
 
-Migrations `0008_browser_workflow_dry_runs` through `0010_encrypted_demo_browser_sessions` add versioned drafts, browser accounts, demo listings, and encrypted browser sessions. The PostgreSQL and Chrome suite passed 62 tests. A Chrome walkthrough confirmed that the sign-in control works inside the responsive preview. A disposable Docker Desktop Compose stack with production settings verified queued preview, sign-in, publication, ending, and revocation. It also verified that the browser container could not reach PostgreSQL and that the web health check passed after the browser worker stopped. Verification on the Proxmox guest is pending.
+Migrations `0008_browser_workflow_dry_runs` through `0011_demo_workflow_recording` add versioned drafts, browser accounts, demo listings, encrypted browser sessions, and recordings. The PostgreSQL and Chrome suite passed 63 tests. A mobile-width Chrome walkthrough captured the demo form, saved a draft, and replayed it with another fixture. A disposable Docker Desktop Compose stack with production settings verified recording and replay through Celery, along with demo publication, ending, and revocation. It also verified that the browser container could not reach PostgreSQL and that the web health check passed after the browser worker stopped. Verification on the Proxmox guest is pending.

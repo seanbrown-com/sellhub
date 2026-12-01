@@ -81,6 +81,7 @@ class OperationKind(models.TextChoices):
     DEMO_END = "demo_end", "End demo listing"
     DEMO_OPEN = "demo_open", "Open demo browser"
     DEMO_LOGIN = "demo_login", "Connect demo browser session"
+    DEMO_RECORD = "demo_record", "Record demo browser step"
 
 
 def money(**options):
@@ -331,6 +332,15 @@ class BrowserWorkflowSession(models.Model):
     expires_at = models.DateTimeField()
 
 
+class WorkflowRecording(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.CASCADE, related_name="recordings")
+    fixture = models.CharField(max_length=20)
+    events = models.JSONField(default=list)
+    version = models.OneToOneField(WorkflowVersion, on_delete=models.SET_NULL, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class Operation(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
@@ -339,6 +349,7 @@ class Operation(models.Model):
     sale = models.ForeignKey(Sale, on_delete=models.PROTECT, null=True, related_name="operations")
     workflow_version = models.ForeignKey(WorkflowVersion, on_delete=models.PROTECT, null=True, related_name="runs")
     browser_account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.RESTRICT, null=True, blank=True)
+    recording = models.ForeignKey(WorkflowRecording, on_delete=models.RESTRICT, null=True, blank=True, related_name="jobs")
     kind = models.CharField(max_length=16, choices=OperationKind)
     key = models.CharField(max_length=150, unique=True)
     state = models.CharField(max_length=24, choices=OperationState, default=OperationState.QUEUED)
