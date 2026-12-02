@@ -2,7 +2,7 @@
 {% block title %}Settings · Sell Hub{% endblock %}
 {% block content %}
 <div class="page-title"><div><h1>Settings</h1><p class="muted">Manage photo recognition, seller accounts, and listing defaults.</p></div></div>
-<p><a class="button" href="{% url 'workflows' %}">Marketplace workflows</a></p>
+<p><a class="button" href="{% url 'workflows' %}">Marketplace workflows</a> <a class="button" href="{% url 'marketplace_support' %}">Marketplace support</a></p>
 <div class="settings-grid">
   <section class="panel" id="ebay"><h2>eBay US</h2><p class="muted">Seller OAuth</p>
     {% if ebay_callback %}<p>Register this as the eBay Auth Accepted URL <code>{{ ebay_callback }}</code></p>{% endif %}
@@ -63,9 +63,12 @@
   </section>
 </div>
 {% if connections %}<section class="panel"><h2>Seller accounts</h2>
-  {% for row, form in connections %}
+  {% for row, form, can_read_inventory in connections %}
   <details class="listing"><summary>{{ row.get_channel_display }} · {{ row.account }} · {{ row.environment }} · {% if row.enabled %}Connected{% else %}Disconnected{% endif %}</summary>
     {% if row.enabled %}
+    {% if can_read_inventory %}
+    <form method="post" action="{% url 'refresh_owned_inventory' row.pk %}">{% csrf_token %}<button>Read seller inventory</button></form>
+    {% endif %}
     <form method="post" action="{% url 'connection_action' row.pk %}" class="fields">{% csrf_token %}{{ form.as_p }}<div><button name="action" value="defaults">Save defaults</button></div></form>
     <form method="post" action="{% url 'connection_action' row.pk %}">{% csrf_token %}<button name="action" value="disconnect">Disconnect</button></form>
     {% endif %}

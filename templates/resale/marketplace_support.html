@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block title %}Marketplace support · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'connections' %}">← Settings</a>
+<div class="page-title"><h1>Marketplace support</h1></div>
+<div class="settings-grid">
+{% for row in marketplaces %}
+<section class="panel">
+  <h2>{{ row.marketplace }}</h2>
+  <p>{{ row.method }}{% if row.account %} · {{ row.account }} · {{ row.environment }}{% endif %}</p>
+  <p class="muted">{{ row.evidence }}</p>
+  <dl>
+  {% for label, state in row.action_states %}<dt>{{ label }}</dt><dd>{{ state }}</dd>{% endfor %}
+  </dl>
+</section>
+{% endfor %}
+</div>
+{% endblock %}

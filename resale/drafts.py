@@ -8,7 +8,7 @@ from .models import Channel, ItemKind, Listing, ListingDraft
 from .providers.ebay import CONDITION_IDS
 
 TITLE_LENGTH = {"ebay": 80, "etsy": 140, "reverb": 100, "facebook": 100, "mercari": 80,
-                "offerup": 60, "vinted": 100, "depop": 100, "poshmark": 80}
+                "offerup": 60, "vinted": 100, "depop": 100, "poshmark": 80, "craigslist": 70}
 ETSY_WHEN = ("made_to_order", "2020_2026", "2010_2019", "2007_2009", "2000_2006", "before_2007", "1990s",
              "1980s", "1970s", "1960s", "1950s", "1940s", "1930s", "1920s", "1910s", "1900s",
              "1800s", "1700s", "before_1700")
@@ -98,6 +98,9 @@ class DraftForm(forms.Form):
             self.fields["when_made"] = forms.ChoiceField(choices=[("", "Select verified period"), *((p, p.replace("_", "–")) for p in ETSY_WHEN)])
             self.fields["production_partner"] = forms.RegexField(r"^\d+$", max_length=30, required=False,
                                                                   label="Disclosed production partner ID")
+        if channel == Channel.CRAIGSLIST:
+            self.fields["category"].required = True
+            self.fields["local_market"] = forms.CharField(max_length=120, label="Local Craigslist market or area")
         if channel not in DIRECT:
             self.fields["shipping"] = forms.ChoiceField(choices=[("Owner selects on marketplace", "Decide at posting"),
                 ("Shipping", "Shipping"), ("Local pickup", "Local pickup"), ("Shipping or local pickup", "Either")])

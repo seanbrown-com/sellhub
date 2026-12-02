@@ -1,0 +1,18 @@
+# Marketplace capabilities
+
+The Settings support screen resolves capabilities against the signed-in owner's account, selected environment, provider scopes and OfferUp attestations. Sandbox and production use separate accounts. No external reference client is deployed.
+
+| Marketplace | US connection and method | Publish/change/status/end | Owned inventory and sales | Inbox |
+| --- | --- | --- | --- | --- |
+| eBay US | Official OAuth with selected API environment | Publish, exact offer readback and withdraw. Edit in seller dashboard. | Status for tracked offers, including explicit sold quantity. | Official read, exact tracked item association. |
+| Reverb | Official shop token with selected API environment | Publish, exact SKU readback and withdrawal. Edit in seller dashboard. | Scope-gated seller inventory preview, bounded pagination. | Unavailable. |
+| Etsy | Official OAuth for USD shop | Eligible publication, exact shop/listing readback and deactivation. Edit in seller dashboard. | Scope-gated active listings preview. | Unavailable. |
+| OfferUp | Account-scoped assisted browser pilot | Owner submits and changes listings. Separate grants gate field preparation, status and removal checks. | Tracked listing verification only. | Separate read grant and saved mapping. |
+| Facebook Marketplace | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
+| Mercari US | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
+| Vinted | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
+| Depop | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable pending approved partner access. | On marketplace. |
+| Poshmark | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
+| Craigslist | Assisted, owner-selected local market | Review local market and category, post on site, register regional HTTPS listing, owner confirms removal. | Unavailable. | On marketplace. |
+
+Credentialed acceptance for new seller inventory reads is open. The preview is requested by the owner and stores a timestamped read-only result for up to 100 listings. Missing entries carry no sale or end semantics. The scope checked is `read_listings` on Reverb and `listings_r` on Etsy. Replies require an independently supported and authorized connector and remain unavailable.

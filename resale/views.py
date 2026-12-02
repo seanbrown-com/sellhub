@@ -33,13 +33,14 @@ from .forms import (
 from .inventory import audit, check_edit, delete_photo_file, invalidate, review_values, store_photos
 from .media import DELIVERY_AGE, SALT
 from .models import (
-    BrowserInboxConfig, Channel, Comparable, ComparableKind, Connection, Item, ItemKind, ItemRevision, ItemStatus, Listing, ListingDraft, ListingState,
+    BrowserInboxConfig, BrowserWorkflowAccount, Channel, Comparable, ComparableKind, Connection, Item, ItemKind, ItemRevision, ItemStatus, Listing, ListingDraft, ListingState,
     LoginWindow, Operation, OperationKind, OperationState, Photo, PriceSnapshot, Sale, SellerEnvironment, Tag, Thread,
 )
 from .operations import IN_PROGRESS, approve_publish, confirm_ended, end_job, enqueue, mark_sold, refresh_item, register_assisted
 from .pricing import (
     ACTIVE_LOW_STRATEGY, has_photo_identity, initialize_listing_prices, profile_for, provisional_ranges, update_evidence,
 )
+from .provider_capabilities import capability_rows, owned_inventory_available
 from .providers.base import ProviderError
 from .recognition import review_suggestions
 from .tasks import notify_worker
@@ -634,6 +635,35 @@ def oauth_panel(owner_id, channel, environment):
     }
 
 
+@never_cache
+def marketplace_support(request):
+    owner_id = request.user.pk
+    accounts = Connection.objects.filter(owner_id=owner_id)
+    browser_accounts = BrowserWorkflowAccount.objects.filter(owner_id=owner_id)
+    return render(request, "resale/marketplace_support.html", {
+        "marketplaces": list(capability_rows(owner_id, accounts, browser_accounts)),
+    })
+
+
+@require_POST
+def refresh_owned_inventory(request, connection_id):
+    with transaction.atomic():
+        connection = get_object_or_404(Connection.objects.select_for_update(), pk=connection_id, owner=request.user)
+        if not owned_inventory_available(connection):
+            messages.error(request, "Connect a supported seller account with inventory read permission.")
+            return redirect("connections")
+        recent = Operation.objects.filter(owner=request.user, kind=OperationKind.OWNED_INVENTORY,
+                                          payload__connection=connection.pk).filter(
+            Q(state__in=IN_PROGRESS) | Q(created_at__gte=timezone.now() - timedelta(minutes=1)),
+        ).first()
+        if recent is None:
+            recent = enqueue(request.user, OperationKind.OWNED_INVENTORY,
+                             f"owned-inventory:{connection.pk}:{timezone.now().timestamp()}",
+                             payload={"connection": connection.pk})
+            notify_worker()
+    return redirect("job", operation_id=recent.pk)
+
+
 def connections(request):
     rows = Connection.objects.filter(owner=request.user)
     ai_config = openai_config.configuration_for(request.user)
@@ -654,7 +684,7 @@ def connections(request):
         }
     ebay_app = ebay_keysets[ebay_env]
     return render(request, "resale/connections.html", {
-        "connections": [(row, DefaultsForm(row.channel, initial=row.defaults)) for row in rows],
+        "connections": [(row, DefaultsForm(row.channel, initial=row.defaults), owned_inventory_available(row)) for row in rows],
         "ebay_app": ebay_app, "ebay_env": ebay_env, "ebay_keysets": ebay_keysets,
         "ebay_callback": credentials.oauth_callback_url(Channel.EBAY),
         "ebay_form": EbaySettingsForm(initial={

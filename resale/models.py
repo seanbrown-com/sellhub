@@ -18,6 +18,7 @@ class Channel(models.TextChoices):
     VINTED = "vinted", "Vinted"
     POSHMARK = "poshmark", "Poshmark"
     DEPOP = "depop", "Depop"
+    CRAIGSLIST = "craigslist", "Craigslist"
 
 
 class SellerEnvironment(models.TextChoices):
@@ -76,6 +77,7 @@ class OperationKind(models.TextChoices):
     END = "end", "End"
     SYNC = "sync", "Check status"
     INBOX = "inbox", "Refresh eBay inbox"
+    OWNED_INVENTORY = "owned_inventory", "Read seller inventory"
     BROWSER_INBOX = "browser_inbox", "Refresh OfferUp inbox"
     WORKFLOW_TEST = "workflow_test", "Browser workflow dry run"
     DEMO_PUBLISH = "demo_publish", "Publish demo listing"
@@ -301,7 +303,7 @@ class WorkflowDefinition(models.Model):
 
 class BrowserWorkflowAccount(models.Model):
     DEMO = "demo_market"
-    MARKETPLACES = [(DEMO, "Demo marketplace"), *Channel.choices, ("craigslist", "Craigslist")]
+    MARKETPLACES = [(DEMO, "Demo marketplace"), *Channel.choices]
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     marketplace = models.CharField(max_length=20, choices=MARKETPLACES)
     label = models.CharField(max_length=100)
@@ -434,6 +436,7 @@ class BrowserInboxConfig(models.Model):
 
 
 class Thread(models.Model):
+    listing = models.ForeignKey(Listing, on_delete=models.SET_NULL, null=True, blank=True)
     connection = models.ForeignKey(Connection, on_delete=models.CASCADE, related_name="threads", null=True)
     browser_account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.CASCADE,
                                         related_name="inbox_threads", null=True)

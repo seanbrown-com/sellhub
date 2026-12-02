@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.html import strip_tags
 
-from .models import Message, Thread
+from .models import Listing, Message, Thread
 from .providers.base import ProviderError, request
 from .providers.ebay import api_host
 
@@ -64,6 +64,11 @@ def save_inbox(connection, records):
         date = parse_datetime(row.get("ReceiveDate", "")) or timezone.now()
         text = strip_tags(html.unescape(row.get("Text") or raw_subject))[:10000]
         grouped[key].append((row, subject, date, text))
+    environment = connection.environment
+    site = "www.sandbox.ebay.com" if environment == "sandbox" else "www.ebay.com"
+    listing_urls = {url: pk for pk, url in Listing.objects.filter(
+        connection=connection, item__owner_id=connection.owner_id, verification_source="marketplace",
+    ).exclude(url="").values_list("pk", "url")}
     for key, members in grouped.items():
         latest = max(members, key=lambda member: member[2])
         thread, _ = Thread.objects.get_or_create(connection=connection, remote_key=key, defaults={
@@ -73,6 +78,9 @@ def save_inbox(connection, records):
             Message.objects.update_or_create(thread=thread, remote_id=row["MessageID"][:120],
                                              defaults={"body": text, "sent_at": date})
         if latest[2] >= thread.updated_at:
+            item_id = latest[0].get("ItemID", "")
+            if isinstance(item_id, str) and re.fullmatch(r"[0-9]{1,32}", item_id):
+                thread.listing_id = listing_urls.get(f"https://{site}/itm/{item_id}")
             thread.subject, thread.updated_at = latest[1], latest[2]
             thread.unread = any(row.get("Read", "").lower() == "false" for row, *_ in members)
             thread.save()

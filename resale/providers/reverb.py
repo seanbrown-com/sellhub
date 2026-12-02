@@ -1,3 +1,5 @@
+from urllib.parse import parse_qs, urlsplit
+
 from resale.models import ListingState
 
 from .base import Observation, ProviderError, public_link, request, strict_id
@@ -28,6 +30,25 @@ class Reverb:
         if str(shop.get("id")) != self.shop_id or slug != self.shop_slug:
             raise ProviderError("The Reverb token does not belong to the selected shop.")
         return shop
+
+    def owned_pages(self, limit):
+        self.verify_shop()
+        for page in range(1, limit // 25 + 1):
+            result = self.api("GET", "my/listings", params={"state": "all", "page": page, "per_page": 25})
+            rows = result.get("listings")
+            links = result.get("_links", {})
+            if not isinstance(rows, list) or len(rows) > 25 or not isinstance(links, dict):
+                raise ProviderError("Reverb returned an invalid inventory page.")
+            next_link = links.get("next")
+            if next_link:
+                href = next_link.get("href") if isinstance(next_link, dict) else None
+                url = urlsplit(href or "")
+                if (f"{url.scheme}://{url.netloc}" != self.host or url.path != "/api/my/listings"
+                        or parse_qs(url.query).get("page") != [str(page + 1)]):
+                    raise ProviderError("Reverb inventory pagination could not be verified.")
+            yield rows, bool(next_link)
+            if not next_link:
+                break
 
     def find(self, sku):
         result = self.api("GET", "my/listings", params={"sku": sku, "state": "all"})

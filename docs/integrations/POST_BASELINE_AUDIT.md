@@ -12,6 +12,6 @@ Reviewed the December 1, 2026 Marketplace Integration Research & Reuse Addendum 
 | Live seller pilot | OfferUp permission, private viewer, assisted writes and exact readback, plus read-only inbox mapping. Fixture coverage. Credentialed checks remain open. |
 | Deployment | Prior isolated Compose smoke passed Django health, private viewer access and inbox scheduler configuration. Proxmox acceptance remains open. |
 
-The baseline passed 80 tests on PostgreSQL/Chromium at the previous milestone. Django system and migration drift checks pass. See the [original test report](../TEST_REPORT.md), [port matrix](../SELLHUB_PORT_MATRIX.md), [workflow guide](../BROWSER_WORKFLOWS.md) and [release checklist](../RELEASE_CHECKLIST.md).
+The baseline passed 80 tests on PostgreSQL/Chromium at the previous milestone. At the start gate, the local SQLite/Chromium suite passed 79 tests and skipped one PostgreSQL-only case. Django system and migration drift checks pass. See the [original test report](../TEST_REPORT.md), [port matrix](../SELLHUB_PORT_MATRIX.md), [workflow guide](../BROWSER_WORKFLOWS.md) and [release checklist](../RELEASE_CHECKLIST.md).
 
 Protect private media, current approvals, pending jobs, adapter/API behavior, and assisted paths in subsequent changes. Credentialed write and inbox tests remain separate from CI. No supported local-fixture prerequisite requires rebuilding the original application.

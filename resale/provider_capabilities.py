@@ -1,0 +1,71 @@
+from dataclasses import dataclass
+
+from .channels import DIRECT, publish_environment
+from .marketplace_config import has_matching_application
+from .models import Channel
+from .providers.base import ProviderError
+from .workflow_capabilities import has_attestation
+
+
+OWNED_SCOPES = {Channel.REVERB: "read_listings", Channel.ETSY: "listings_r"}
+ACTIONS = ("Publish", "Edit", "Status", "End", "Owned listings", "Sales", "Read inbox", "Send reply")
+
+
+class UnsupportedOperation(ProviderError):
+    pass
+
+
+def owned_inventory_available(connection):
+    required = OWNED_SCOPES.get(connection.channel)
+    return bool(required and required in connection.scopes.split() and connection.enabled
+                and connection.encrypted_credentials and connection.region == "US"
+                and connection.environment == publish_environment(connection.channel, connection.owner_id)
+                and has_matching_application(connection))
+
+
+@dataclass(frozen=True)
+class MarketplaceCapabilities:
+    marketplace: str
+    method: str
+    account: str
+    environment: str
+    actions: tuple
+    evidence: str
+
+    @property
+    def action_states(self):
+        return zip(ACTIONS, self.actions, strict=True)
+
+
+def capability_rows(owner_id, connections, browsers):
+    by_channel = {row.channel: row for row in connections if row.enabled}
+    for channel in Channel:
+        row = by_channel.get(channel)
+        if channel in DIRECT:
+            connected = bool(row and row.encrypted_credentials and row.region == "US"
+                             and row.environment == publish_environment(channel, owner_id)
+                             and has_matching_application(row))
+            ready = "Connected" if connected else "Connect account"
+            owned = ("Read available" if connected and owned_inventory_available(row) else "Scope or connection required"
+                     ) if channel in OWNED_SCOPES else "Unavailable"
+            yield MarketplaceCapabilities(channel.label, "Official API", row.account if row else "",
+                                          row.environment if row else "",
+                                          (ready, "Seller dashboard", ready, ready, owned,
+                                           "Tracked offers" if channel == Channel.EBAY else "Unavailable",
+                                           ready if channel == Channel.EBAY else "Unavailable", "Unavailable"),
+                                          "Fixture tested · credentialed acceptance pending")
+            continue
+        registered = [account for account in browsers if account.marketplace == channel and not account.revoked_at]
+        if channel == Channel.OFFERUP and registered:
+            for account in registered:
+                actions = tuple("Permission recorded" if has_attestation(account, action) else "Permission required"
+                                for action in ("publish", "update", "check", "end"))
+                yield MarketplaceCapabilities(channel.label, "Assisted browser pilot", account.label, "US",
+                                              (*actions, "Unavailable", "Unavailable",
+                                               "Permission recorded" if has_attestation(account, "inbox") else
+                                               "Permission required", "Unavailable"),
+                                              "Fixture tested · credentialed acceptance pending")
+        else:
+            yield MarketplaceCapabilities(channel.label, "Assisted", "", "",
+                                          ("Owner posts", "Owner edits", "Owner checks", "Owner confirms",
+                                           "Unavailable", "Unavailable", "Unavailable", "Unavailable"), "Owner reported")

@@ -25,6 +25,26 @@ class Etsy:
             raise ProviderError("Select an Etsy shop with USD as its shop currency.")
         return shop
 
+    def owned_pages(self, limit):
+        identity = self.api("GET", "/users/me")
+        shop = self.shop()
+        if (str(identity.get("shop_id")) != self.shop_id or not identity.get("user_id")
+                or str(shop.get("user_id")) != str(identity["user_id"])):
+            raise ProviderError("The Etsy session does not belong to the selected shop.")
+        for offset in range(0, limit, 25):
+            result = self.api("GET", f"/shops/{self.shop_id}/listings",
+                              params={"state": "active", "limit": 25, "offset": offset})
+            rows = result.get("results")
+            if not isinstance(rows, list) or len(rows) > 25:
+                raise ProviderError("Etsy returned an invalid inventory page.")
+            count = result.get("count")
+            more = type(count) is int and count > offset + len(rows)
+            if type(count) is not int or (more and not rows):
+                raise ProviderError("Etsy inventory pagination could not be verified.")
+            yield rows, more
+            if not more:
+                break
+
     def find(self, sku):
         # Draft creation has no atomic SKU field. An ambiguous create requires seller review.
         return ""

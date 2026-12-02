@@ -3,5 +3,16 @@
   {% if op.message %}<p>{{ op.message }}</p>{% endif %}
   {% if working %}<p class="muted">You can close this page. The job is saved.</p>{% endif %}
   {% if working %}<p><a href="{% url 'job' op.pk %}">Check progress</a></p>{% endif %}
-  {% if not working and op.item %}<a class="button" href="{% url 'detail' op.item.pk %}">Review item</a>{% elif not working %}<a class="button" href="{% url 'inbox' %}">Open inbox</a>{% endif %}
+  {% if op.kind == 'owned_inventory' and op.state == 'verified' %}
+  <p>Seller {{ op.payload.result.account }} · {{ op.payload.result.environment }}{% if op.payload.result.limited %} · First 100 listings{% endif %}</p>
+  <ul>{% for row in op.payload.result.listings %}
+    <li>{% if row.url %}<a href="{{ row.url }}" rel="noreferrer">{{ row.title }}</a>{% else %}{{ row.title }}{% endif %}
+    · {{ row.remote_id }} · {{ row.state }}
+    {% if row.price %} · USD {{ row.price }}{% endif %}
+    {% if row.item_id %} · <a href="{% url 'detail' row.item_id %}">Inventory item</a>{% else %} · Untracked{% endif %}
+    {% if row.price_changed %} · Marketplace price differs{% endif %}</li>
+  {% empty %}<li>No listings returned for this read.</li>{% endfor %}</ul>
+  {% endif %}
+  {% if op.kind == 'owned_inventory' %}<a class="button" href="{% url 'connections' %}">Seller accounts</a>
+  {% elif not working and op.item %}<a class="button" href="{% url 'detail' op.item.pk %}">Review item</a>{% elif not working %}<a class="button" href="{% url 'inbox' %}">Open inbox</a>{% endif %}
 </div>

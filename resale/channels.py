@@ -7,6 +7,8 @@ from .models import Channel, MarketplaceEnvironment, SellerEnvironment
 
 DIRECT = {Channel.EBAY, Channel.REVERB, Channel.ETSY}
 ASSISTED = {
+    Channel.CRAIGSLIST: ("https://www.craigslist.org/about/sites", set(),
+                         r"/(?:[a-z0-9]{3}/){0,2}(?:d/[^/]+/)?(\d{5,})\.html/?"),
     Channel.FACEBOOK: ("https://www.facebook.com/marketplace/create/item", {"facebook.com", "www.facebook.com", "m.facebook.com"}, r"/marketplace/item/(\d+)/?"),
     Channel.MERCARI: ("https://www.mercari.com/sell/", {"mercari.com", "www.mercari.com"}, r"/us/item/(m\d+)/?"),
     Channel.OFFERUP: ("https://offerup.com/", {"offerup.com", "www.offerup.com"}, r"/item/detail/([a-fA-F0-9-]{36})/?"),
@@ -22,7 +24,10 @@ def assisted_listing(channel, url):
     _, hosts, pattern = ASSISTED[channel]
     try:
         parsed = urlsplit(url)
-        match = re.fullmatch(pattern, parsed.path) if parsed.scheme == "https" and parsed.netloc.lower() in hosts else None
+        host = parsed.netloc.lower()
+        allowed = host in hosts or (channel == Channel.CRAIGSLIST
+                                    and re.fullmatch(r"[a-z0-9-]+\.craigslist\.org", host))
+        match = re.fullmatch(pattern, parsed.path) if parsed.scheme == "https" and allowed else None
     except ValueError:
         match = None
     if not match:

@@ -22,6 +22,7 @@ from .operations import (
 from .pricing import (
     ACTIVE_LOW_STRATEGY, collect, has_photo_identity, initialize_listing_prices, profile_for, update_evidence,
 )
+from .owned_inventory import read_owned_inventory
 from .providers.base import Observation, ProviderError
 from .providers.ebay import Ebay
 from .providers.etsy import Etsy
@@ -206,6 +207,8 @@ def run_operation(op_id):
         try:
             if op.listing_id:
                 listing_task(op)
+            elif op.kind == OperationKind.OWNED_INVENTORY:
+                read_owned_inventory(op)
             elif op.kind == OperationKind.INBOX:
                 connection = Connection.objects.get(pk=op.payload["connection"], owner=op.owner,
                                                     channel=Channel.EBAY)
