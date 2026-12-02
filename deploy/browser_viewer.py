@@ -18,7 +18,8 @@ from .offerup_page import (
 )
 from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
 
-VIEWPORT = {"width": 800, "height": 480}
+DEMO_VIEWPORT = {"width": 800, "height": 480}
+OFFERUP_VIEWPORT = {"width": 1440, "height": 900}
 DEMO_ORIGIN = "https://marketplace-demo.invalid"
 SIGNIN_URL = DEMO_ORIGIN + "/viewer/sign-in"
 IDENTITY_URL = DEMO_ORIGIN + "/viewer/seller"
@@ -86,8 +87,9 @@ class Viewer:
             self.touched = time.monotonic()
             if action in {"click", "pick"}:
                 x, y = data.get("x"), data.get("y")
+                viewport = self.page.viewport_size
                 if (type(x) is not int or type(y) is not int
-                        or not 0 <= x < VIEWPORT["width"] or not 0 <= y < VIEWPORT["height"]):
+                        or not viewport or not 0 <= x < viewport["width"] or not 0 <= y < viewport["height"]):
                     raise ViewerError("Choose a point within the browser.")
                 if action == "pick":
                     if not self.profile or not self.verified:
@@ -163,7 +165,7 @@ class Viewer:
                     self.read_only = False
             elif action != "frame":
                 raise ViewerError("Unknown browser command.")
-            image = await self.page.screenshot(type="jpeg", quality=70, timeout=6_000)
+            image = await self.page.screenshot(type="jpeg", quality=70, scale="css", timeout=6_000)
             return {"image": b64encode(image).decode()}
 
 
@@ -232,7 +234,8 @@ class ViewerService:
                 )):
                     raise ViewerError("The demo seller binding is invalid.")
                 context = await self.browser.new_context(
-                    offline=not profile, service_workers="block", accept_downloads=False, viewport=VIEWPORT,
+                    offline=not profile, service_workers="block", accept_downloads=False,
+                    viewport=OFFERUP_VIEWPORT if profile else DEMO_VIEWPORT,
                     proxy={"server": proxy} if profile else None,
                     storage_state=data.get("storage") if profile else None,
                 )

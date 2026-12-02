@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import secrets
@@ -5,11 +6,14 @@ import socket
 import subprocess
 import sys
 import time
+from base64 import b64decode
+from io import BytesIO
 
 import httpx
 import pytest
 from django.test import Client
 from django.urls import reverse
+from PIL import Image
 
 from deploy.browser_egress import public_addresses
 from deploy.viewer_policy import offerup_url, profile_identity
@@ -99,6 +103,53 @@ def test_offerup_origin_policy_rejects_account_lookalikes_and_private_destinatio
     ])
     with pytest.raises(OSError, match="Non-public"):
         public_addresses("offerup.com")
+
+
+def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
+    playwright = pytest.importorskip("playwright.async_api")
+    from deploy.browser_viewer import Viewer, ViewerError, ViewerService
+
+    profile = "https://offerup.com/p/123"
+    monkeypatch.setenv("OFFERUP_VIEWER_PROXY", "http://test-egress.invalid:3002")
+
+    async def serve_profile(viewer, route):
+        if route.request.url != "https://offerup.com/":
+            await route.abort()
+            return
+        await route.fulfill(content_type="text/html", body="""
+          <style>
+            header { display: none; position: absolute; right: 16px; top: 16px; }
+            @media (min-width: 1200px) { header { display: block; } }
+          </style>
+          <header>
+            <button onclick="document.querySelector('a').hidden = false">Profile menu</button>
+            <a href="/p/123" hidden>View Public Profile</a>
+          </header>
+        """)
+
+    async def exercise():
+        async with playwright.async_playwright() as api:
+            browser = await api.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            service = ViewerService(browser)
+            await service.request("test-seller", "start", {"profile": profile})
+            try:
+                viewer = service.viewers["test-seller"]
+                menu = await viewer.page.get_by_role("button", name="Profile menu").bounding_box()
+                assert menu and menu["x"] >= 1200
+                with pytest.raises(ViewerError, match="View Public Profile"):
+                    await viewer.command("verify", {})
+                frame = await viewer.command("click", {"x": int(menu["x"]) + 1, "y": int(menu["y"]) + 1})
+                with Image.open(BytesIO(b64decode(frame["image"]))) as screenshot:
+                    assert screenshot.size == (1440, 900)
+                with pytest.raises(ViewerError, match="within the browser"):
+                    await viewer.command("click", {"x": 1440, "y": 16})
+                assert (await viewer.command("verify", {}))["identity"] == profile
+            finally:
+                await service.request("test-seller", "close", {})
+                await browser.close()
+
+    monkeypatch.setattr(Viewer, "handle", serve_profile)
+    asyncio.run(exercise())
 
 
 @pytest.mark.django_db

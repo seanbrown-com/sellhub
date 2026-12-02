@@ -123,6 +123,8 @@ if (browserControl) {
   let pending = false;
   let frameUrl;
   const picker = browserControl.querySelector("[data-viewer-pick]");
+  const preview = browserControl.querySelector("[data-viewer-preview]");
+  const fullSize = browserControl.querySelector("[data-viewer-full-size]");
 
   async function send(action) {
     if (pending) return;
@@ -182,6 +184,10 @@ if (browserControl) {
     const enabled = picker.getAttribute("aria-pressed") !== "true";
     picker.setAttribute("aria-pressed", String(enabled));
     status.textContent = enabled ? "Select a field in the OfferUp posting form." : "";
+  });
+  fullSize?.addEventListener("click", () => {
+    const enabled = preview.toggleAttribute("data-full-size");
+    fullSize.setAttribute("aria-pressed", String(enabled));
   });
   browserControl.querySelector("[data-viewer-back]").addEventListener("click", () => send({ action: "back" }));
   browserControl.querySelectorAll("[data-viewer-scroll]").forEach((button) => {

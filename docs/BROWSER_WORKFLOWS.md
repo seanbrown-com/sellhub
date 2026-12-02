@@ -79,6 +79,8 @@ Append `deploy/compose.viewer.yaml:deploy/compose.offerup.yaml` to the existing 
 
 On an attested OfferUp account, open **Interactive OfferUp browser** and enter its public profile URL. Use the controls to sign in by email, complete any prompts yourself, and open the signed-in menu so **View Public Profile** is visible. **Verify and save session** checks that link against the expected profile before encrypting the state. The relay accepts public HTTPS destinations on OfferUp's domain. External identity-provider sign-in is outside this viewer's current scope. [OfferUp desktop sign-in](https://help.offerup.com/hc/en-us/articles/360032336011-Log-in-and-out-of-your-account), [OfferUp public profile](https://help.offerup.com/hc/en-us/articles/360031993732-Your-public-profile)
 
+The OfferUp viewer uses a desktop viewport. To read small controls on a narrower screen, click **Full size** and scroll across the preview.
+
 In the OfferUp posting form, **Pick form label** shows the selected input's label for the draft preparer. The picker collects no input values. When OfferUp requests login or shows a challenge, return to the viewer. Rate-limited checks wait before you can use that viewer again. After an uncertain post, first check your OfferUp listings and use the readback form.
 
 The private viewer uses short-lived browser contexts. Clicks and keystrokes travel through authenticated Sell Hub endpoints, and the text field is cleared after sending. The viewer does not store screenshots, typed text, or credentials. Credentialed OfferUp verification is pending.
