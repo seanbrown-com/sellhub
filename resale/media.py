@@ -4,7 +4,7 @@ from django.conf import settings
 from django.core import signing
 from django.urls import reverse
 
-from .models import Photo
+from .photo_manifest import file_payloads, selected_photos
 from .providers.base import ProviderError
 
 SALT = "sellhub.marketplace-photo.v1"
@@ -13,15 +13,9 @@ DELIVERY_AGE = 60 * 60 * 12
 
 def marketplace_photos(draft, channel):
     ids = draft.snapshot["photo_ids"]
-    photos = Photo.objects.filter(item=draft.item, pk__in=ids).in_bulk()
-    if len(photos) != len(ids):
-        raise ProviderError("An approved listing photo is unavailable.")
+    selected_photos(draft.item, ids)
     if channel == "file":
-        files = []
-        for pk in ids:
-            with photos[pk].image.open("rb") as handle:
-                files.append(handle.read())
-        return files
+        return [photo["buffer"] for photo in file_payloads(draft.item, ids, draft.snapshot.get("photo_manifest"))]
     parsed = urlsplit(settings.PUBLIC_BASE_URL)
     if parsed.scheme != "https" or not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
         raise ProviderError("Set a public HTTPS URL for temporary marketplace photo delivery.")

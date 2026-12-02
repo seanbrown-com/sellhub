@@ -15,7 +15,8 @@ from .inventory import audit
 from .models import BrowserWorkflowAccount, Channel, Item, Listing, ListingDraft, ListingState
 from .operations import refresh_item
 from .providers.base import ProviderError
-from .workflow_inventory import inventory_snapshot, inventory_values
+from .photo_manifest import file_payloads
+from .workflow_inventory import inventory_snapshot
 from .workflow_viewer import ViewerError, offerup_viewer_allowed, viewer_request
 
 
@@ -90,9 +91,11 @@ def prepare_offerup_draft(request, pk):
         account, key = active_offerup_connection(request)
         values = checked_draft(draft)
         snapshot = inventory_snapshot(draft.item)
-        if [photo["id"] for photo in snapshot["photos"]] != draft.snapshot["photo_ids"]:
+        digests = {photo["id"]: photo["digest"] for photo in snapshot["photos"]}
+        ids = draft.snapshot["photo_ids"]
+        if any(photo_id not in digests for photo_id in ids):
             raise ProviderError("The photos changed. Approve the OfferUp preview again.")
-        photos = inventory_values(request.user.pk, snapshot)["listing.photo_files"]
+        photos = file_payloads(draft.item, ids, draft.snapshot.get("photo_manifest"), expected_digests=digests)
         viewer_request(key, "prepare", {"values": values, "labels": form.cleaned_data, "photos": [
             {"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos
         ]})

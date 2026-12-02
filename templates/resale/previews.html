@@ -10,6 +10,8 @@
       <article class="market">
         <div class="section-head"><h3>{{ card.label }}</h3><span class="pill">{{ card.status }}</span></div>
         {% if card.env %}<small class="muted">{{ card.env.environment|capfirst }} · {{ card.env.account }}</small>{% endif %}
+        {% if card.selected_photos %}<p>{{ card.selected_photos|length }} photos selected · {{ card.omitted_count }} omitted</p>
+        <ol>{% for photo in card.selected_photos %}<li><a href="{% url 'photo' photo.pk %}">{{ photo.get_purpose_display }}</a>{% if forloop.first %} · Cover{% endif %}</li>{% endfor %}</ol>{% endif %}
         {% if card.approved %}
           <p><strong>{{ card.approved.title }}</strong> · USD {{ card.approved.price }}</p>
           <p class="preserve" id="copy-{{ card.key }}">{{ card.approved.body }}</p>
@@ -23,6 +25,16 @@
           <details>
             <summary>{% if card.can_select %}Review saved preview{% else %}Edit preview{% endif %}</summary>
             <form method="post" action="{% url 'edit_draft' item.pk card.draft.id %}" class="flow">{% csrf_token %}{{ card.form.as_p }}
+              <fieldset class="flow">
+                <legend>Marketplace photos</legend>
+                <input type="hidden" name="photo_controls" value="yes">
+                {% for photo in card.available_photos %}
+                <label class="check"><input type="checkbox" name="photo_id" value="{{ photo.pk }}"{% if photo in card.selected_photos %} checked{% endif %}> Photo {{ forloop.counter }} · {{ photo.get_purpose_display }}</label>
+                {% endfor %}
+                <label>Cover photo <select name="cover_id" required>
+                {% for photo in card.available_photos %}<option value="{{ photo.pk }}"{% if photo.pk == card.cover_id %} selected{% endif %}>Photo {{ forloop.counter }} · {{ photo.get_purpose_display }}</option>{% endfor %}
+                </select></label>
+              </fieldset>
               <p class="muted">Fees are not estimated. Verify the amount with the marketplace.</p>
               <div><button>Save reviewed preview</button></div>
             </form>

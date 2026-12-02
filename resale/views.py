@@ -32,6 +32,7 @@ from .forms import (
 )
 from .inventory import audit, check_edit, delete_photo_file, invalidate, review_values, store_photos
 from .media import DELIVERY_AGE, SALT
+from .photo_manifest import file_payloads, read_photo
 from .models import (
     BrowserInboxConfig, BrowserWorkflowAccount, Channel, Comparable, ComparableKind, Connection, Item, ItemKind, ItemRevision, ItemStatus, Listing, ListingDraft, ListingState,
     LoginWindow, Operation, OperationKind, OperationState, Photo, PriceSnapshot, Sale, SellerEnvironment, Tag, Thread,
@@ -190,6 +191,7 @@ def detail(request, item_id):
     drafts = {}
     for draft in item.drafts.filter(revision=item.revision).order_by("pk"):
         drafts[draft.channel] = draft
+    photos = list(item.photos.all())
     for value, label in Channel.choices:
         draft = drafts.get(value)
         allowed = eligibility(item, value)
@@ -199,6 +201,13 @@ def detail(request, item_id):
         elif value in DIRECT:
             status = "Direct publish" if value in connections else "Not connected"
         card = {"key": value, "label": label, "status": status, "draft": draft, "env": connections.get(value)}
+        if draft:
+            ids = draft.snapshot.get("photo_ids", draft.snapshot.get("selected_photo_ids", [photo.pk for photo in photos]))
+            by_id = {photo.pk: photo for photo in photos}
+            card["selected_photos"] = [by_id[pk] for pk in ids if pk in by_id]
+            card["available_photos"] = photos
+            card["omitted_count"] = len(photos) - len(card["selected_photos"])
+            card["cover_id"] = ids[0] if ids else None
         if draft and draft.approved_at:
             card["approved"] = draft.snapshot
         if draft and not draft.approved_at:
@@ -281,7 +290,19 @@ def shared_photo(request, photo_id, token):
     draft = get_object_or_404(ListingDraft, pk=grant.get("draft"), channel=grant["channel"], approved_at__isnull=False)
     if photo_id not in draft.snapshot.get("photo_ids", []):
         raise Http404
-    return photo_response(get_object_or_404(Photo, pk=photo_id, item=draft.item))
+    photo = get_object_or_404(Photo, pk=photo_id, item=draft.item)
+    if manifest := draft.snapshot.get("photo_manifest"):
+        approved = next((entry for entry in manifest["assets"] if entry["id"] == photo_id), None)
+        if not approved:
+            raise Http404
+        try:
+            content = read_photo(photo, approved["digest"])
+        except ProviderError:
+            raise Http404 from None
+        if len(content) != approved["bytes"]:
+            raise Http404
+        return FileResponse(io.BytesIO(content), content_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    return photo_response(photo)
 
 
 @item_action
@@ -437,6 +458,16 @@ def edit_draft(request, item, draft_id):
     data = form_values(DraftForm(draft.channel, request.POST, prefix=draft.channel))
     if not item.floor or data["price"] < item.floor:
         raise ValidationError("The channel price must meet the approved minimum.")
+    if request.POST.get("photo_controls") == "yes":
+        try:
+            chosen = {int(value) for value in request.POST.getlist("photo_id")}
+            cover = int(request.POST.get("cover_id", ""))
+        except ValueError:
+            raise ValidationError("Choose a cover from the selected photos.") from None
+        ordered = list(item.photos.filter(pk__in=chosen).values_list("pk", flat=True))
+        if len(ordered) != len(chosen) or cover not in ordered:
+            raise ValidationError("Choose a cover from the selected photos for this item.")
+        data["selected_photo_ids"] = [cover, *(pk for pk in ordered if pk != cover)]
     draft.snapshot = {**draft.snapshot, **data, "price": str(data["price"]), "reviewed": True}
     draft.save(update_fields=["snapshot"])
 
@@ -576,12 +607,12 @@ def assets(request, item_id, draft_id):
     with zipfile.ZipFile(output, "w") as package:
         package.writestr("listing.txt", "\n".join([data["title"], "", data["body"], "", f"Price: USD {data['price']}",
                                                   f"Category: {data['category']}", f"Delivery: {data['shipping']}"]))
-        photos_map = item.photos.in_bulk(data["photo_ids"])
-        for index, pk in enumerate(data["photo_ids"], start=1):
-            if pk not in photos_map:
-                raise Http404("An approved photo is missing. Prepare a new preview.")
-            with photos_map[pk].image.open("rb") as file:
-                package.writestr(f"photo-{index}.jpg", file.read())
+        try:
+            files = file_payloads(item, data["photo_ids"], data.get("photo_manifest"))
+        except ProviderError as error:
+            raise Http404(str(error)) from None
+        for index, photo in enumerate(files, start=1):
+            package.writestr(f"photo-{index}.jpg", photo["buffer"])
     output.seek(0)
     return FileResponse(output, as_attachment=True, filename=f"{item.sku}-{draft.channel}.zip")
 

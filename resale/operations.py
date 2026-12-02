@@ -15,6 +15,7 @@ from .models import (
     Channel, Connection, Item, ItemStatus, Listing, ListingDraft, ListingState, Operation,
     OperationKind, OperationState, Sale,
 )
+from .photo_manifest import approve_photos
 from .providers.base import ProviderError
 
 IN_PROGRESS = (OperationState.QUEUED, OperationState.RUNNING, OperationState.PENDING)
@@ -86,10 +87,21 @@ def approve_publish(item, draft_ids):
             raise ValidationError("Every marketplace price must meet the approved minimum.")
         if not photo_ids:
             raise ValidationError("At least one photo is required.")
+    manifests = {}
+    for draft in drafts:
+        selected = draft.snapshot.get("selected_photo_ids", photo_ids)
+        try:
+            if not isinstance(selected, list):
+                raise ProviderError("Select the photos again before approval.")
+            manifests[draft.pk] = approve_photos(item, selected)
+        except ProviderError as error:
+            raise ValidationError(str(error)) from None
     for draft in drafts:
         channel = draft.channel
+        manifest = manifests[draft.pk]
         draft.approved_at = timezone.now()
-        draft.snapshot = {**draft.snapshot, "approved_floor": str(item.floor), "photo_ids": photo_ids,
+        draft.snapshot = {**draft.snapshot, "approved_floor": str(item.floor),
+                          "photo_ids": [entry["id"] for entry in manifest["assets"]], "photo_manifest": manifest,
                           "remote_sku": f"SH-{item.id.hex}-{draft.pk}", "brand": item.facts.get("brand", ""),
                           "model": item.facts.get("model", ""), "color": item.facts.get("color", ""),
                           "condition_text": "\n".join(filter(None, (item.condition, item.condition_notes)))[:1000]}
