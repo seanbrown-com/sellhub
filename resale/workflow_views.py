@@ -23,6 +23,7 @@ from .workflow_capabilities import capabilities
 from .workflow_inventory import inventory_snapshot
 from .workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, FIXTURES, MAX_DOCUMENT, validate_document, workflow_digest
 from .workflow_sessions import revoke_account, view_expires_at
+from .workflow_viewer import offerup_viewer_allowed, viewer_enabled
 
 
 class WorkflowDocumentForm(forms.Form):
@@ -213,7 +214,8 @@ def start_workflow_test(request, pk):
 def browser_accounts(request):
     accounts = BrowserWorkflowAccount.objects.filter(owner=request.user).select_related("browser_session")
     return render(request, "resale/browser_accounts.html", {
-        "accounts": [(account, *capabilities(account)) for account in accounts.order_by("marketplace", "label")],
+        "accounts": [(account, *capabilities(account), offerup_viewer_allowed(account))
+                     for account in accounts.order_by("marketplace", "label")],
         "account_form": BrowserAccountForm(),
         "demo_listings": DemoMarketplaceListing.objects.filter(account__owner=request.user).select_related(
             "account__browser_session",
@@ -221,6 +223,7 @@ def browser_accounts(request):
         "demo_enabled": settings.BROWSER_WORKFLOW_DEMO_ENABLED,
         "now": timezone.now(),
         "recording_fixtures": FIXTURES.items(),
+        "viewer_enabled": viewer_enabled(),
     })
 
 

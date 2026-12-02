@@ -1,0 +1,33 @@
+services:
+  web:
+    environment:
+      SELLHUB_BROWSER_VIEWER_URL: http://browser-viewer:3001/
+      SELLHUB_BROWSER_VIEWER_KEY: ${SELLHUB_BROWSER_VIEWER_KEY:?Set a private browser viewer key}
+    networks: [viewer_control]
+
+  browser-viewer:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.browser
+    command: ["python", "-m", "deploy.browser_viewer"]
+    environment:
+      SELLHUB_BROWSER_VIEWER_KEY: ${SELLHUB_BROWSER_VIEWER_KEY:?Set a private browser viewer key}
+    networks: [viewer_control]
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 150
+    mem_limit: 768m
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:3001/health', timeout=2)"]
+      interval: 15s
+      timeout: 4s
+      retries: 6
+    restart: unless-stopped
+
+networks:
+  viewer_control:
+    internal: true

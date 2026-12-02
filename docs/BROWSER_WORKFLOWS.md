@@ -67,6 +67,14 @@ Register the intended OfferUp seller under **Browser accounts**. Open **OfferUp 
 
 The first pilot covers publishing. OfferUp documents a desktop posting dialog with photos, a title, price, category, condition, and location. The live form needs to be observed before recording its selectors or activating automatic publishing. Use the assisted workflow while the adapter is pending. [OfferUp desktop posting instructions](https://help.offerup.com/hc/en-us/articles/360031987592-Post-an-item-to-sell)
 
+### Interactive seller browser
+
+Append `deploy/compose.viewer.yaml:deploy/compose.offerup.yaml` to the existing browser-enabled `COMPOSE_FILE` on the deployed checkout. Set `SELLHUB_BROWSER_VIEWER_KEY` to a private value generated with `openssl rand -hex 32`, then rebuild the Compose stack. The viewer and OfferUp egress relay use private networks and publish no ports.
+
+On an attested OfferUp account, open **Interactive OfferUp browser** and enter its public profile URL. Use the controls to sign in by email, complete any prompts yourself, and open the signed-in menu so **View Public Profile** is visible. **Verify and save session** checks that link against the expected profile before encrypting the state. The relay accepts public HTTPS destinations on OfferUp's domain. External identity-provider sign-in is outside this viewer's current scope. [OfferUp desktop sign-in](https://help.offerup.com/hc/en-us/articles/360032336011-Log-in-and-out-of-your-account), [OfferUp public profile](https://help.offerup.com/hc/en-us/articles/360031993732-Your-public-profile)
+
+The private viewer uses short-lived browser contexts. Clicks and keystrokes travel through authenticated Sell Hub endpoints, and the text field is cleared after sending. The viewer does not store screenshots, typed text, or credentials. Credentialed OfferUp verification is pending.
+
 ## Verification
 
 Migrations `0008_browser_workflow_dry_runs` through `0013_offerup_permission_attestations` cover the demo builder, activation history, and OfferUp attestations. The PostgreSQL and Chrome regression suite passed 67 tests, and two additional browser retention tests passed on PostgreSQL. Disposable Compose runs verified recording, replay, isolated browser networking, and demo publication and ending with approved inventory and its photo. The latest run also verified OfferUp attestation with live browser actions gated. Proxmox guest and live OfferUp verification are pending.

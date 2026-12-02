@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% block title %}Seller browser · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<div class="page-title"><div><h1>{% if offerup %}OfferUp browser{% else %}Interactive demo browser{% endif %}</h1><p class="muted">{{ account.label }}</p></div></div>
+<section class="panel flow">
+  {% if active %}
+  {% if offerup %}
+  <p>Sign in with your OfferUp email and complete any prompts yourself. Open the account menu so <strong>View Public Profile</strong> is visible before verifying.</p>
+  {% else %}<p>Click the seller field in the browser, send <code>demo-seller</code>, then click Sign in.</p>{% endif %}
+  <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}">
+    <img class="browser-preview" src="{% url 'viewer_frame' account.pk %}" alt="Seller browser" tabindex="0" data-browser-image>
+    <div class="inline">
+      <button type="button" data-viewer-back>Back</button>
+      <button type="button" data-viewer-scroll="-400">Scroll up</button>
+      <button type="button" data-viewer-scroll="400">Scroll down</button>
+    </div>
+    <form class="flow" data-browser-text>
+      {% csrf_token %}
+      <label>Text to send <input type="{% if offerup %}password{% else %}text{% endif %}" data-viewer-input autocomplete="off" maxlength="320" required></label>
+      <div><button>Send text</button></div>
+    </form>
+    <p role="status" data-browser-status></p>
+  </div>
+  <form method="post" action="{% url 'save_viewer' account.pk %}">
+    {% csrf_token %}<button class="primary">Verify and save session</button>
+  </form>
+  <form method="post" action="{% url 'close_viewer' account.pk %}">
+    {% csrf_token %}<button>Close browser</button>
+  </form>
+  {% endif %}
+  <form method="post" action="{% url 'open_viewer' account.pk %}">
+    {% csrf_token %}
+    {% if offerup %}<label>Public OfferUp profile URL <input name="profile" type="url" maxlength="200" required></label>{% endif %}
+    <button>{% if active %}Restart browser{% else %}Open interactive browser{% endif %}</button>
+  </form>
+</section>
+{% endblock %}

@@ -341,6 +341,7 @@ class WorkflowVersion(models.Model):
 class BrowserWorkflowSession(models.Model):
     account = models.OneToOneField(BrowserWorkflowAccount, on_delete=models.CASCADE, related_name="browser_session")
     encrypted_state = models.TextField()
+    remote_identity = models.URLField(max_length=200, blank=True, default="")
     verified_at = models.DateTimeField()
     expires_at = models.DateTimeField()
 

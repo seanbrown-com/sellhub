@@ -1,0 +1,28 @@
+services:
+  web:
+    environment:
+      SELLHUB_OFFERUP_VIEWER_ENABLED: "1"
+
+  browser-viewer:
+    environment:
+      OFFERUP_VIEWER_PROXY: http://offerup-egress:3002
+    networks: [viewer_egress]
+
+  offerup-egress:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.browser
+    command: ["python", "-m", "deploy.browser_egress"]
+    networks: [viewer_egress, web_egress]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 100
+    mem_limit: 128m
+    restart: unless-stopped
+
+networks:
+  viewer_egress:
+    internal: true
+  web_egress:

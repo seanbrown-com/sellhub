@@ -14,12 +14,18 @@
   </section>
   <section class="panel">
     <h2>Registered accounts</h2>
-    {% for account, status, allowed_actions in accounts %}
+    {% for account, status, allowed_actions, live_viewer in accounts %}
     <article class="listing">
       <strong>{{ account.label }}</strong> · {{ account.get_marketplace_display }}
       <p>{{ status }}</p>
       {% if account.marketplace == "offerup" and not account.revoked_at %}
       <p><a href="{% url 'offerup_permission' account.pk %}">OfferUp publishing permission</a></p>
+      {% endif %}
+      {% if live_viewer %}
+      {% if account.browser_session.remote_identity and account.browser_session.expires_at > now %}
+      <p>OfferUp session verified · Expires {{ account.browser_session.expires_at|date:"M j, Y H:i" }}</p>
+      {% endif %}
+      <p><a class="button" href="{% url 'interactive_viewer' account.pk %}">Interactive OfferUp browser</a></p>
       {% endif %}
       {% if "connect" in allowed_actions %}
       {% if account.browser_session.expires_at > now %}
@@ -35,6 +41,7 @@
       <form method="post" action="{% url 'open_demo_browser' account.pk %}">
         {% csrf_token %}<button>Open demo browser</button>
       </form>
+      {% if viewer_enabled %}<p><a class="button" href="{% url 'interactive_viewer' account.pk %}">Interactive demo browser</a></p>{% endif %}
       {% endif %}
       {% if not account.revoked_at %}
       <form method="post" action="{% url 'revoke_browser_account' account.pk %}">

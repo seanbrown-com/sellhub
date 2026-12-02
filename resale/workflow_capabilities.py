@@ -5,14 +5,17 @@ from .models import BrowserWorkflowAccount, Channel
 from .providers.base import ProviderError
 
 
+def has_attestation(account, action):
+    latest = account.permission_attestations.filter(action=action).first()
+    return bool(latest and latest.granted and (not latest.expires_on or latest.expires_on >= timezone.localdate()))
+
+
 def capabilities(account):
     if account.revoked_at:
         return "Revoked", frozenset()
     if account.marketplace != BrowserWorkflowAccount.DEMO:
-        if account.marketplace == Channel.OFFERUP:
-            latest = account.permission_attestations.filter(action="publish").first()
-            if latest and latest.granted and (not latest.expires_on or latest.expires_on >= timezone.localdate()):
-                return "Publishing permission attested · Pilot pending", frozenset()
+        if account.marketplace == Channel.OFFERUP and has_attestation(account, "publish"):
+            return "Publishing permission attested · Pilot pending", frozenset()
         return "Permission review required", frozenset()
     if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
         return "Local demo disabled", frozenset()

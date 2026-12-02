@@ -114,3 +114,64 @@ if (openaiForm) {
   resetVerification();
   updateButton();
 }
+const browserControl = document.querySelector("[data-browser-control]");
+if (browserControl) {
+  const image = browserControl.querySelector("[data-browser-image]");
+  const textForm = browserControl.querySelector("[data-browser-text]");
+  const status = browserControl.querySelector("[data-browser-status]");
+  const csrf = textForm.elements.csrfmiddlewaretoken.value;
+  let pending = false;
+  let frameUrl;
+
+  async function send(action) {
+    if (pending) return;
+    pending = true;
+    status.textContent = "";
+    try {
+      const response = await fetch(browserControl.dataset.browserControl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+        body: JSON.stringify(action),
+      });
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(result.error || "The browser control failed.");
+      }
+      const previous = frameUrl;
+      frameUrl = URL.createObjectURL(await response.blob());
+      image.src = frameUrl;
+      if (previous) URL.revokeObjectURL(previous);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      pending = false;
+    }
+  }
+
+  image.addEventListener("click", (event) => {
+    if (!image.naturalWidth || !image.naturalHeight) return;
+    const box = image.getBoundingClientRect();
+    send({ action: "click",
+      x: Math.floor((event.clientX - box.left) * image.naturalWidth / box.width),
+      y: Math.floor((event.clientY - box.top) * image.naturalHeight / box.height) });
+  });
+  image.addEventListener("keydown", (event) => {
+    if (["Enter", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft",
+         "ArrowRight", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      send({ action: "key", key: event.key });
+    }
+  });
+  textForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (pending) return;
+    const input = textForm.querySelector("[data-viewer-input]");
+    const text = input.value;
+    input.value = "";
+    send({ action: "text", text });
+  });
+  browserControl.querySelector("[data-viewer-back]").addEventListener("click", () => send({ action: "back" }));
+  browserControl.querySelectorAll("[data-viewer-scroll]").forEach((button) => {
+    button.addEventListener("click", () => send({ action: "scroll", delta: Number(button.dataset.viewerScroll) }));
+  });
+}

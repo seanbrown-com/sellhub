@@ -1,0 +1,242 @@
+"""Private Playwright viewer for Sell Hub's controlled seller fixture."""
+import asyncio
+import hmac
+import json
+import os
+import re
+import threading
+import time
+from base64 import b64encode
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urljoin, urlsplit
+
+from playwright.async_api import async_playwright
+
+from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
+
+VIEWPORT = {"width": 800, "height": 480}
+DEMO_ORIGIN = "https://marketplace-demo.invalid"
+SIGNIN_URL = DEMO_ORIGIN + "/viewer/sign-in"
+IDENTITY_URL = DEMO_ORIGIN + "/viewer/seller"
+MAX_VIEWERS = 2
+IDLE_SECONDS = 180
+LIFETIME_SECONDS = 600
+KEYS = {"Tab", "Shift+Tab", "Enter", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft",
+        "ArrowRight", "Home", "End", "Space"}
+SIGNIN = """<!doctype html><meta charset="utf-8"><title>Demo seller sign-in</title>
+<style>body{max-width:32rem;margin:3rem auto;font:18px system-ui;color:#173f2a}
+form{display:grid;gap:.6rem}input,button{font:inherit;padding:.6rem}</style>
+<h1>Demo seller sign-in</h1><p>Type demo-seller in the field and sign in.</p>
+<form method="post"><label for="seller">Seller</label><input id="seller" name="seller" autocomplete="off">
+<button type="submit">Sign in</button></form>"""
+
+
+class ViewerError(Exception):
+    pass
+
+
+class Viewer:
+    def __init__(self, context, page, cookie, profile):
+        self.context = context
+        self.page = page
+        self.cookie = cookie
+        self.profile = profile
+        self.started = self.touched = time.monotonic()
+        self.lock = asyncio.Lock()
+
+    def expired(self):
+        now = time.monotonic()
+        return now - self.touched >= IDLE_SECONDS or now - self.started >= LIFETIME_SECONDS
+
+    async def handle(self, route):
+        request = route.request
+        if self.profile:
+            if offerup_url(request.url):
+                await route.continue_()
+            else:
+                await route.abort()
+        elif request.url == SIGNIN_URL and request.method == "GET":
+            await route.fulfill(content_type="text/html; charset=utf-8", body=SIGNIN)
+        elif request.url == SIGNIN_URL and request.method == "POST":
+            if parse_qs(request.post_data or "", max_num_fields=1) != {"seller": ["demo-seller"]}:
+                await route.fulfill(content_type="text/html; charset=utf-8", body=SIGNIN)
+                return
+            await route.fulfill(content_type="text/html", body="<h1>Sign-in received</h1>",
+                                headers={"Set-Cookie": self.cookie})
+        elif request.url == IDENTITY_URL and request.method == "GET":
+            header = await request.header_value("cookie") or ""
+            if self.cookie.split(";", 1)[0] in header.split("; "):
+                await route.fulfill(content_type="text/html", body="<h1>Demo seller verified</h1>")
+            else:
+                await route.fulfill(status=403, content_type="text/html", body="<h1>Sign in first</h1>")
+        else:
+            await route.abort()
+
+    async def command(self, action, data):
+        async with self.lock:
+            if self.expired():
+                raise ViewerError("This browser session expired.")
+            self.touched = time.monotonic()
+            if action == "click":
+                x, y = data.get("x"), data.get("y")
+                if (type(x) is not int or type(y) is not int
+                        or not 0 <= x < VIEWPORT["width"] or not 0 <= y < VIEWPORT["height"]):
+                    raise ViewerError("Choose a point within the browser.")
+                await self.page.mouse.click(x, y)
+            elif action == "key":
+                key = data.get("key")
+                if not isinstance(key, str) or key not in KEYS:
+                    raise ViewerError("This key is unavailable.")
+                await self.page.keyboard.press(key)
+            elif action == "text":
+                value = data.get("text")
+                if not isinstance(value, str) or not 1 <= len(value) <= 320 or not value.isprintable():
+                    raise ViewerError("Enter up to 320 printable characters.")
+                await self.page.keyboard.insert_text(value)
+            elif action == "verify":
+                if self.profile:
+                    label = self.page.get_by_role("link", name="View Public Profile", exact=True)
+                    current = urlsplit(self.page.url)
+                    if (not offerup_url(self.page.url) or current.hostname not in {"offerup.com", "www.offerup.com"}
+                            or current.path not in {"", "/"} or await label.count() != 1 or not await label.is_visible()
+                            or profile_identity(urljoin(self.page.url, await label.get_attribute("href") or "")) != self.profile):
+                        raise ViewerError("Open the signed-in account menu and check its View Public Profile link.")
+                    return {"identity": self.profile, "storage": await self.context.storage_state()}
+                await self.page.goto(IDENTITY_URL, wait_until="domcontentloaded", timeout=6_000)
+                if await self.page.get_by_role("heading", name="Demo seller verified", exact=True).count() != 1:
+                    await self.page.goto(SIGNIN_URL, wait_until="domcontentloaded", timeout=6_000)
+                    raise ViewerError("Sign in to the demo seller before saving the session.")
+                return {"storage": await self.context.storage_state()}
+            elif action == "back":
+                await self.page.go_back(wait_until="domcontentloaded", timeout=8_000)
+            elif action == "scroll":
+                amount = data.get("delta")
+                if type(amount) is not int or amount not in (-400, 400):
+                    raise ViewerError("Choose a scroll direction.")
+                await self.page.mouse.wheel(0, amount)
+            elif action != "frame":
+                raise ViewerError("Unknown browser command.")
+            image = await self.page.screenshot(type="jpeg", quality=70, timeout=6_000)
+            return {"image": b64encode(image).decode()}
+
+
+class ViewerService:
+    def __init__(self, browser):
+        self.browser = browser
+        self.viewers = {}
+        self.lock = asyncio.Lock()
+
+    async def expire(self):
+        while True:
+            await asyncio.sleep(10)
+            async with self.lock:
+                for key, viewer in list(self.viewers.items()):
+                    if viewer.expired():
+                        del self.viewers[key]
+                        async with viewer.lock:
+                            await viewer.context.close()
+
+    async def request(self, key, action, data):
+        if action == "start":
+            async with self.lock:
+                if key in self.viewers or len(self.viewers) >= MAX_VIEWERS:
+                    raise ViewerError("The browser viewer is busy. Try again shortly.")
+                cookie, profile = data.get("cookie"), data.get("profile")
+                proxy = os.environ.get("OFFERUP_VIEWER_PROXY", "")
+                if profile and (not isinstance(profile, str) or profile_identity(profile) != profile or not proxy):
+                    raise ViewerError("OfferUp's private egress service or seller profile is unavailable.")
+                if not profile and (not isinstance(cookie, str) or not re.fullmatch(
+                    r"sellhub_demo_seller=[A-Za-z0-9_.:-]+; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=7200",
+                    cookie,
+                )):
+                    raise ViewerError("The demo seller binding is invalid.")
+                context = await self.browser.new_context(
+                    offline=not profile, service_workers="block", accept_downloads=False, viewport=VIEWPORT,
+                    proxy={"server": proxy} if profile else None,
+                )
+                try:
+                    page = await context.new_page()
+                    viewer = Viewer(context, page, cookie, profile)
+                    await context.route("**/*", viewer.handle)
+                    await page.goto(OFFERUP_HOME if profile else SIGNIN_URL, wait_until="domcontentloaded", timeout=10_000)
+                    self.viewers[key] = viewer
+                except Exception:
+                    await context.close()
+                    raise
+            return {}
+        viewer = self.viewers.get(key)
+        if viewer is None:
+            raise ViewerError("Open a new browser session.")
+        if action == "close":
+            async with self.lock:
+                if self.viewers.pop(key, None) is viewer:
+                    async with viewer.lock:
+                        await viewer.context.close()
+            return {}
+        return await viewer.command(action, data)
+
+
+def make_handler(service, loop, secret):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def reply(self, status, data):
+            body = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self.reply(200 if self.path == "/health" else 404, {})
+
+        def do_POST(self):
+            self.connection.settimeout(5)
+            given = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(given.encode(), secret):
+                self.reply(403, {})
+                return
+            match = re.fullmatch(r"/viewers/([a-f0-9]{32})/([a-z]+)", self.path)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not match or not 0 < size <= 4096:
+                    raise ValueError
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError
+            except (ValueError, OSError):
+                self.reply(400, {"error": "Invalid browser request."})
+                return
+            future = asyncio.run_coroutine_threadsafe(service.request(*match.groups(), data), loop)
+            try:
+                result = future.result(timeout=14)
+            except ViewerError as error:
+                self.reply(409, {"error": str(error)})
+            except Exception:
+                future.cancel()
+                self.reply(502, {"error": "The browser could not complete that operation."})
+            else:
+                self.reply(200, result)
+    return Handler
+
+
+async def main():
+    key = os.environ.get("SELLHUB_BROWSER_VIEWER_KEY", "")
+    if len(key) < 32:
+        raise SystemExit("Set a private browser viewer key of at least 32 characters.")
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH") or None)
+        service = ViewerService(browser)
+        handler = make_handler(service, asyncio.get_running_loop(), ("Bearer " + key).encode())
+        host = os.environ.get("SELLHUB_VIEWER_HOST", "0.0.0.0")
+        port = int(os.environ.get("SELLHUB_VIEWER_PORT", "3001"))
+        with ThreadingHTTPServer((host, port), handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            await service.expire()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

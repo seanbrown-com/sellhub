@@ -59,10 +59,11 @@ def demo_identity_matches(cookie_header, account):
 
 
 @sensitive_variables("state")
-def save_session(account, state):
+def save_session(account, state, *, remote_identity=""):
     now = timezone.now()
     BrowserWorkflowSession.objects.update_or_create(account=account, defaults={
         "encrypted_state": session_cipher(account).encrypt(json.dumps(state).encode()).decode(),
+        "remote_identity": remote_identity,
         "verified_at": now, "expires_at": now + SESSION_AGE,
     })
 

@@ -1,0 +1,180 @@
+import json
+import uuid
+from base64 import b64decode
+
+import httpx
+from deploy.viewer_policy import profile_identity
+from django.conf import settings
+from django.contrib import messages
+from django.db import transaction
+from django.http import Http404, HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_variables
+from django.views.decorators.http import require_POST
+
+from .models import BrowserWorkflowAccount, Channel
+from .providers.base import ProviderError
+from .workflow_capabilities import capabilities, has_attestation
+from .workflow_sessions import DEMO_COOKIE, demo_cookie, demo_identity_matches, save_session
+
+
+class ViewerError(Exception):
+    pass
+
+
+def viewer_enabled():
+    return bool(settings.BROWSER_VIEWER_URL and len(settings.BROWSER_VIEWER_KEY) >= 32)
+
+
+def viewer_account(request, pk, *, lock=False):
+    if not viewer_enabled():
+        raise Http404
+    accounts = BrowserWorkflowAccount.objects.select_for_update() if lock else BrowserWorkflowAccount.objects
+    account = get_object_or_404(accounts, pk=pk, owner=request.user)
+    if "connect" not in capabilities(account)[1] and not offerup_viewer_allowed(account):
+        raise Http404
+    return account
+
+
+def offerup_viewer_allowed(account):
+    return (viewer_enabled() and settings.OFFERUP_VIEWER_ENABLED and account.marketplace == Channel.OFFERUP
+            and account.revoked_at is None and has_attestation(account, "publish"))
+
+
+def viewer_id(request, account):
+    current = request.session.get("browser_viewer", {})
+    if current.get("account") != account.pk:
+        raise Http404
+    return current["id"]
+
+
+@sensitive_variables("data", "response")
+def viewer_request(key, action, data=None):
+    try:
+        response = httpx.post(
+            f"{settings.BROWSER_VIEWER_URL.rstrip('/')}/viewers/{key}/{action}", json=data or {},
+            headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
+            timeout=httpx.Timeout(16, connect=3), trust_env=False,
+        )
+        result = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise ViewerError("The private browser viewer is unavailable.") from None
+    if not isinstance(result, dict):
+        raise ViewerError("The private browser viewer returned an invalid response.")
+    if response.status_code != 200:
+        raise ViewerError(result.get("error") or "The private browser viewer rejected that request.")
+    return result
+
+
+@never_cache
+def interactive_viewer(request, pk):
+    account = viewer_account(request, pk)
+    active = request.session.get("browser_viewer", {}).get("account") == account.pk
+    return render(request, "resale/interactive_viewer.html", {
+        "account": account, "active": active, "offerup": account.marketplace == Channel.OFFERUP,
+    })
+
+
+@require_POST
+@never_cache
+def open_viewer(request, pk):
+    account = viewer_account(request, pk)
+    profile = ""
+    if account.marketplace == Channel.OFFERUP:
+        profile = profile_identity(request.POST.get("profile", ""))
+        if not profile:
+            messages.error(request, "Enter the public OfferUp profile URL for this seller.")
+            return redirect("interactive_viewer", pk=pk)
+    old = request.session.pop("browser_viewer", {}).get("id")
+    if old:
+        try:
+            viewer_request(old, "close")
+        except ViewerError:
+            pass
+    key = uuid.uuid4().hex
+    try:
+        viewer_request(key, "start", {"profile": profile} if profile else {"cookie": demo_cookie(account)})
+        request.session["browser_viewer"] = {"account": account.pk, "id": key, "profile": profile}
+    except ViewerError as error:
+        messages.error(request, str(error))
+    return redirect("interactive_viewer", pk=pk)
+
+
+@never_cache
+def viewer_frame(request, pk):
+    account = viewer_account(request, pk)
+    try:
+        result = viewer_request(viewer_id(request, account), "frame")
+        return HttpResponse(b64decode(result["image"]), content_type="image/jpeg")
+    except ViewerError as error:
+        return JsonResponse({"error": str(error)}, status=409)
+
+
+@require_POST
+@never_cache
+@sensitive_variables("data", "result")
+def viewer_control(request, pk):
+    account = viewer_account(request, pk)
+    key = viewer_id(request, account)
+    try:
+        if len(request.body) > 2048:
+            raise ValueError
+        data = json.loads(request.body)
+        if not isinstance(data, dict) or data.get("action") not in ("click", "key", "text", "back", "scroll"):
+            raise ValueError
+    except (ValueError, RecursionError):
+        return JsonResponse({"error": "Invalid browser control."}, status=400)
+    try:
+        result = viewer_request(key, data["action"], {field: value for field, value in data.items() if field != "action"})
+        return HttpResponse(b64decode(result["image"]), content_type="image/jpeg")
+    except ViewerError as error:
+        return JsonResponse({"error": str(error)}, status=409)
+
+
+@require_POST
+@never_cache
+@sensitive_variables("state", "cookie", "result")
+def save_viewer(request, pk):
+    account = viewer_account(request, pk)
+    key = viewer_id(request, account)
+    try:
+        result = viewer_request(key, "verify")
+        state = result["storage"]
+        profile = request.session["browser_viewer"].get("profile", "")
+        if account.marketplace == Channel.OFFERUP:
+            if not profile or result.get("identity") != profile:
+                raise ViewerError("The signed-in OfferUp seller did not match the selected profile.")
+        else:
+            cookie = next((row for row in state["cookies"] if row["name"] == DEMO_COOKIE
+                           and row["domain"] == "marketplace-demo.invalid" and row["secure"] and row["httpOnly"]), None)
+            if not cookie or not demo_identity_matches(f'{DEMO_COOKIE}={cookie["value"]}', account):
+                raise ViewerError("The browser session did not match the selected demo seller.")
+        with transaction.atomic():
+            account = viewer_account(request, pk, lock=True)
+            save_session(account, state, remote_identity=profile)
+    except (ViewerError, ProviderError) as error:
+        messages.error(request, str(error))
+        return redirect("interactive_viewer", pk=pk)
+    close_viewer_session(request)
+    messages.success(request, "Seller browser session verified and saved.")
+    return redirect("browser_accounts")
+
+
+def close_viewer_session(request):
+    key = request.session.pop("browser_viewer", {}).get("id")
+    if key:
+        try:
+            viewer_request(key, "close")
+        except ViewerError:
+            # The private viewer also reaps idle and expired contexts.
+            pass
+
+
+@require_POST
+@never_cache
+def close_viewer(request, pk):
+    account = viewer_account(request, pk)
+    viewer_id(request, account)
+    close_viewer_session(request)
+    return redirect("browser_accounts")
