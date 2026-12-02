@@ -6,7 +6,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from deploy.offerup_page import OfferUpPageError, pick_form_label, prepare_listing, verify_listing
+from deploy.offerup_page import OfferUpPageError, pick_form_label, prepare_listing, verify_listing, verify_status
 from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Listing, ListingDraft
 from resale.workflow_sessions import save_session
 from tests.test_workflow import priced, reviewed
@@ -28,7 +28,8 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             <form method="post"><label>Title <input></label><label>Description <textarea></textarea></label>
             <label>Price <input></label><label>Photos <input type="file"></label><button>Post item</button></form>
             """
-            item = """<h1>Approved title</h1><p aria-label="Listing price">$125.00</p><a href="/p/123">Seller</a>"""
+            item = """<h1>Approved title</h1><p aria-label="Listing price">$125.00</p><a href="/p/123">Seller</a>
+            <p aria-label="Availability">Archived</p>"""
             posts = []
             status = 200
 
@@ -55,6 +56,8 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                 await verify_listing(page, "https://offerup.com/p/456", "Approved title", "125", "Seller", "Listing price")
             with pytest.raises(OfferUpPageError, match="price"):
                 await verify_listing(page, PROFILE, "Approved title", "100", "Seller", "Listing price")
+            verified = await verify_status(page, PROFILE, ITEM_URL.split("/")[-1], "Seller", "Availability")
+            assert verified["state"] == "ended"
             for status, code in [(429, "site_rate_limit"), (401, "auth_expired"), (403, "account_challenge")]:
                 with pytest.raises(OfferUpPageError) as raised:
                     await verify_listing(page, PROFILE, "Approved title", "125", "Seller", "Listing price")
@@ -102,7 +105,12 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(owne
     owner_client.post(verify, readback)
     assert not Listing.objects.exists()
     evidence = {"url": ITEM_URL, "remote_id": ITEM_URL.split("/")[-1]}
+    session = owner_client.session
+    session["browser_viewer"] = {"account": account.pk, "id": "resumed-viewer", "profile": PROFILE}
+    session.save()
     assert owner_client.post(verify, readback).url == reverse("detail", args=[priced.pk])
+    account.refresh_from_db()
+    assert account.offerup_form_labels["form"]["photos"] == "Photos"
     listing = Listing.objects.get()
     assert listing.browser_account == account and listing.verification_source == "marketplace"
     assert listing.url == ITEM_URL and owner_client.post(verify, readback).status_code == 404

@@ -130,6 +130,12 @@ def test_offerup_viewer_requires_current_attestation_and_matches_public_seller(o
     observed = profile
     assert browser.post(save).url == reverse("interactive_viewer", args=[account.pk])
     assert BrowserWorkflowSession.objects.get(account=account).remote_identity == profile
+    account.refresh_from_db()
+    assert account.offerup_profile == profile
+    browser.post(open_url, {"resume": "yes"})
+    assert calls[-1] == ("start", {"profile": profile, "storage": {"cookies": [], "origins": []}})
+    browser.post(open_url, {"profile": "https://offerup.com/p/456"})
+    assert browser.session["browser_viewer"]["profile"] == profile
     BrowserPermissionAttestation.objects.create(account=account, action="publish", granted=False,
                                                   recorded_by=grant.recorded_by)
     assert browser.post(open_url, {"profile": profile}).status_code == 404

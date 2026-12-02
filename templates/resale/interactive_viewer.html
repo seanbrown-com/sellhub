@@ -30,9 +30,14 @@
     {% csrf_token %}<button>Close browser</button>
   </form>
   {% endif %}
+  {% if can_resume %}
+  <form method="post" action="{% url 'open_viewer' account.pk %}">
+    {% csrf_token %}<button name="resume" value="yes">Resume saved session</button>
+  </form>
+  {% endif %}
   <form method="post" action="{% url 'open_viewer' account.pk %}">
     {% csrf_token %}
-    {% if offerup %}<label>Public OfferUp profile URL <input name="profile" type="url" maxlength="200" required></label>{% endif %}
+    {% if offerup %}<label>Public OfferUp profile URL <input name="profile" type="url" maxlength="200" value="{{ account.offerup_profile }}" required></label>{% endif %}
     <button>{% if active %}Restart browser{% else %}Open interactive browser{% endif %}</button>
   </form>
 </section>

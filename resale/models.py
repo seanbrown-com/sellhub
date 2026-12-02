@@ -76,6 +76,7 @@ class OperationKind(models.TextChoices):
     END = "end", "End"
     SYNC = "sync", "Check status"
     INBOX = "inbox", "Refresh eBay inbox"
+    BROWSER_INBOX = "browser_inbox", "Refresh OfferUp inbox"
     WORKFLOW_TEST = "workflow_test", "Browser workflow dry run"
     DEMO_PUBLISH = "demo_publish", "Publish demo listing"
     DEMO_END = "demo_end", "End demo listing"
@@ -304,6 +305,8 @@ class BrowserWorkflowAccount(models.Model):
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     marketplace = models.CharField(max_length=20, choices=MARKETPLACES)
     label = models.CharField(max_length=100)
+    offerup_profile = models.URLField(max_length=200, blank=True)
+    offerup_form_labels = models.JSONField(default=dict, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -419,8 +422,21 @@ class AuditEvent(models.Model):
     at = models.DateTimeField(auto_now_add=True)
 
 
+class BrowserInboxConfig(models.Model):
+    account = models.OneToOneField(BrowserWorkflowAccount, on_delete=models.CASCADE, related_name="inbox_config")
+    mapping = models.JSONField()
+    profile = models.URLField(max_length=200)
+    next_sync_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    state = models.CharField(max_length=24, default="configured")
+    notice = models.CharField(max_length=240, blank=True)
+    revision = models.PositiveIntegerField(default=1)
+
+
 class Thread(models.Model):
-    connection = models.ForeignKey(Connection, on_delete=models.CASCADE, related_name="threads")
+    connection = models.ForeignKey(Connection, on_delete=models.CASCADE, related_name="threads", null=True)
+    browser_account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.CASCADE,
+                                        related_name="inbox_threads", null=True)
     remote_key = models.CharField(max_length=64)
     subject = models.CharField(max_length=240)
     updated_at = models.DateTimeField()
@@ -428,7 +444,19 @@ class Thread(models.Model):
 
     class Meta:
         ordering = ["-updated_at"]
-        constraints = [models.UniqueConstraint(fields=["connection", "remote_key"], name="unique_inbox_thread")]
+        constraints = [
+            models.UniqueConstraint(fields=["connection", "remote_key"], name="unique_inbox_thread"),
+            models.UniqueConstraint(fields=["browser_account", "remote_key"], name="unique_browser_inbox_thread"),
+            models.CheckConstraint(
+                condition=(Q(connection__isnull=False, browser_account__isnull=True)
+                           | Q(connection__isnull=True, browser_account__isnull=False)),
+                name="inbox_thread_has_one_account",
+            ),
+        ]
+
+    @property
+    def marketplace_label(self):
+        return self.connection.get_channel_display() if self.connection_id else self.browser_account.get_marketplace_display()
 
 
 class Message(models.Model):

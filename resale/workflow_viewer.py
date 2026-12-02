@@ -9,14 +9,15 @@ from django.contrib import messages
 from django.db import transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_POST
 
-from .models import BrowserPermissionAttestation, BrowserWorkflowAccount, Channel
+from .models import BrowserPermissionAttestation, BrowserWorkflowAccount, BrowserWorkflowSession, Channel
 from .providers.base import ProviderError
 from .workflow_capabilities import capabilities, has_attestation
-from .workflow_sessions import DEMO_COOKIE, demo_cookie, demo_identity_matches, save_session
+from .workflow_sessions import DEMO_COOKIE, decrypt_session, demo_cookie, demo_identity_matches, save_session
 
 
 class ViewerError(Exception):
@@ -58,16 +59,18 @@ def viewer_request(key, action, data=None):
         response = httpx.post(
             f"{settings.BROWSER_VIEWER_URL.rstrip('/')}/viewers/{key}/{action}", json=data or {},
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
-            timeout=httpx.Timeout(28 if action in ("prepare", "readback", "status") else 16, connect=3), trust_env=False,
+            timeout=httpx.Timeout(
+                {"inbox": 52, "prepare": 28, "readback": 28, "status": 28}.get(action, 16), connect=3,
+            ), trust_env=False,
         )
         result = response.json()
     except (httpx.HTTPError, ValueError):
-        raise ViewerError("The private browser viewer is unavailable.") from None
+        raise ViewerError("The private browser viewer is unavailable.", code="viewer_unavailable") from None
     if not isinstance(result, dict):
         raise ViewerError("The private browser viewer returned an invalid response.")
     if response.status_code != 200:
         raise ViewerError(result.get("error") or "The private browser viewer rejected that request.",
-                          code=result.get("code", ""))
+                          code=result.get("code", "viewer_unavailable" if response.status_code >= 500 else ""))
     return result
 
 
@@ -78,19 +81,33 @@ def interactive_viewer(request, pk):
     return render(request, "resale/interactive_viewer.html", {
         "account": account, "active": active, "offerup": account.marketplace == Channel.OFFERUP,
         "can_pick": offerup_viewer_allowed(account, "publish"),
+        "can_resume": account.marketplace == Channel.OFFERUP and BrowserWorkflowSession.objects.filter(
+            account=account, expires_at__gt=timezone.now(),
+        ).exclude(remote_identity="").exists(),
     })
 
 
 @require_POST
 @never_cache
+@sensitive_variables("data", "saved")
 def open_viewer(request, pk):
     account = viewer_account(request, pk)
     profile = ""
-    if account.marketplace == Channel.OFFERUP:
+    saved = None
+    if request.POST.get("resume") == "yes" and account.marketplace == Channel.OFFERUP:
+        saved = BrowserWorkflowSession.objects.filter(account=account, expires_at__gt=timezone.now()).first()
+        if not saved or not saved.remote_identity:
+            messages.error(request, "The saved OfferUp session expired. Sign in again.")
+            return redirect("interactive_viewer", pk=pk)
+        profile = saved.remote_identity
+    elif account.marketplace == Channel.OFFERUP:
         profile = profile_identity(request.POST.get("profile", ""))
         if not profile:
             messages.error(request, "Enter the public OfferUp profile URL for this seller.")
             return redirect("interactive_viewer", pk=pk)
+    if account.offerup_profile and profile != account.offerup_profile:
+        messages.error(request, "This browser account is linked to a different OfferUp profile.")
+        return redirect("interactive_viewer", pk=pk)
     old = request.session.pop("browser_viewer", {}).get("id")
     if old:
         try:
@@ -99,9 +116,12 @@ def open_viewer(request, pk):
             pass
     key = uuid.uuid4().hex
     try:
-        viewer_request(key, "start", {"profile": profile} if profile else {"cookie": demo_cookie(account)})
+        data = {"profile": profile} if profile else {"cookie": demo_cookie(account)}
+        if saved:
+            data["storage"] = decrypt_session(account, saved)
+        viewer_request(key, "start", data)
         request.session["browser_viewer"] = {"account": account.pk, "id": key, "profile": profile}
-    except ViewerError as error:
+    except (ViewerError, ProviderError) as error:
         messages.error(request, str(error))
     return redirect("interactive_viewer", pk=pk)
 
@@ -161,6 +181,11 @@ def save_viewer(request, pk):
                 raise ViewerError("The browser session did not match the selected demo seller.")
         with transaction.atomic():
             account = viewer_account(request, pk, lock=True)
+            if profile and not account.offerup_profile:
+                account.offerup_profile = profile
+                account.save(update_fields=["offerup_profile"])
+            if profile and account.offerup_profile != profile:
+                raise ViewerError("This browser account is linked to a different OfferUp profile.")
             save_session(account, state, remote_identity=profile)
     except (ViewerError, ProviderError) as error:
         messages.error(request, str(error))

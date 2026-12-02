@@ -63,8 +63,15 @@ def checked_draft(draft):
 @never_cache
 def offerup_draft(request, pk):
     draft = approved_offerup_draft(request, pk)
+    active = request.session.get("browser_viewer", {})
+    account = BrowserWorkflowAccount.objects.filter(pk=active.get("account"), owner=request.user,
+                                                     marketplace=Channel.OFFERUP).first()
+    saved = account.offerup_form_labels if account else {}
+    if saved.get("profile") != active.get("profile"):
+        saved = {}
     return render(request, "resale/offerup_draft.html", {
-        "draft": draft, "form": FormLabels(), "readback_form": ReadbackLabels(),
+        "draft": draft, "form": FormLabels(initial=saved.get("form")),
+        "readback_form": ReadbackLabels(initial=saved.get("readback")),
         "prepared": request.session.get("offerup_prepared", {}).get("draft") == draft.pk,
         "viewer_pk": request.session.get("browser_viewer", {}).get("account"),
     })
@@ -89,7 +96,10 @@ def prepare_offerup_draft(request, pk):
         viewer_request(key, "prepare", {"values": values, "labels": form.cleaned_data, "photos": [
             {"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos
         ]})
-        request.session["offerup_prepared"] = {"draft": pk, "account": account.pk, "viewer": key}
+        request.session["offerup_prepared"] = {
+            "draft": pk, "account": account.pk, "profile": account.browser_session.remote_identity,
+            "form": form.cleaned_data,
+        }
         messages.success(request, "The approved fields were filled. Review category, condition, location and photos in OfferUp.")
     except (ProviderError, ViewerError) as error:
         messages.error(request, str(error))
@@ -106,8 +116,11 @@ def verify_offerup_draft(request, pk):
         return redirect("offerup_draft", pk=pk)
     try:
         account, key = active_offerup_connection(request)
-        if request.session.get("offerup_prepared") != {"draft": pk, "account": account.pk, "viewer": key}:
-            raise ProviderError("Prepare this approved draft in the current OfferUp browser first.")
+        prepared = request.session.get("offerup_prepared", {})
+        profile = account.browser_session.remote_identity
+        if (prepared.get("draft") != pk or prepared.get("account") != account.pk
+                or prepared.get("profile") != profile):
+            raise ProviderError("Prepare this approved draft for the connected OfferUp seller first.")
         values = checked_draft(draft)
         result = viewer_request(key, "readback", {
             "title": values["title"], "price": values["price"], **form.cleaned_data,
@@ -118,7 +131,9 @@ def verify_offerup_draft(request, pk):
         with transaction.atomic():
             item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
             account = BrowserWorkflowAccount.objects.select_for_update().get(pk=account.pk, owner=request.user)
-            if not offerup_viewer_allowed(account, "publish"):
+            session = getattr(account, "browser_session", None)
+            if (not offerup_viewer_allowed(account, "publish") or not session or session.remote_identity != profile
+                    or session.expires_at <= timezone.now()):
                 raise ProviderError("OfferUp publishing permission is no longer active.")
             draft.refresh_from_db()
             draft.item = item
@@ -132,6 +147,10 @@ def verify_offerup_draft(request, pk):
                 state=ListingState.ACTIVE, observed_state=ListingState.ACTIVE,
                 verification_source="marketplace", last_verified_at=timezone.now(),
             )
+            account.offerup_form_labels = {
+                "profile": profile, "form": prepared["form"], "readback": form.cleaned_data,
+            }
+            account.save(update_fields=["offerup_form_labels"])
             audit(item, "OfferUp publication verified", actor=request.user, source="marketplace", remote_id=remote_id)
             refresh_item(item)
         request.session.pop("offerup_prepared", None)

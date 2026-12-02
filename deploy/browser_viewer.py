@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.async_api import async_playwright
 
+from .offerup_inbox import extract_inbox
 from .offerup_page import (
     OfferUpPageError, listing_identity, pick_form_label, prepare_listing, verify_listing, verify_status,
 )
@@ -171,6 +172,38 @@ class ViewerService:
         self.browser = browser
         self.viewers = {}
         self.lock = asyncio.Lock()
+        self.inbox_lock = asyncio.Lock()
+
+    async def read_inbox(self, data):
+        if self.inbox_lock.locked():
+            raise OfferUpPageError("The private inbox reader is busy. A later sync will retry.", "viewer_unavailable")
+        async with self.inbox_lock:
+            profile = data["profile"]
+            proxy = os.environ.get("OFFERUP_VIEWER_PROXY", "")
+            if not proxy or not profile or profile_identity(profile) != profile:
+                raise ViewerError("The private OfferUp inbox reader is unavailable.")
+            context = await self.browser.new_context(
+                service_workers="block", accept_downloads=False, storage_state=data["storage"],
+                proxy={"server": proxy},
+            )
+
+            async def only_reads(route):
+                if offerup_url(route.request.url) and route.request.method in {"GET", "HEAD", "OPTIONS"}:
+                    await route.continue_()
+                else:
+                    await route.abort()
+
+            async def close_socket(socket):
+                await socket.close()
+
+            try:
+                await context.route("**/*", only_reads)
+                await context.route_web_socket("**/*", close_socket)
+                page = await context.new_page()
+                page.set_default_timeout(1_500)
+                return {"conversations": await extract_inbox(page, profile, data["mapping"])}
+            finally:
+                await context.close()
 
     async def expire(self):
         while True:
@@ -183,6 +216,8 @@ class ViewerService:
                             await viewer.context.close()
 
     async def request(self, key, action, data):
+        if action == "inbox":
+            return await self.read_inbox(data)
         if action == "start":
             async with self.lock:
                 if key in self.viewers or len(self.viewers) >= MAX_VIEWERS:
@@ -199,6 +234,7 @@ class ViewerService:
                 context = await self.browser.new_context(
                     offline=not profile, service_workers="block", accept_downloads=False, viewport=VIEWPORT,
                     proxy={"server": proxy} if profile else None,
+                    storage_state=data.get("storage") if profile else None,
                 )
                 try:
                     page = await context.new_page()
@@ -248,7 +284,9 @@ def make_handler(service, loop, secret):
             match = re.fullmatch(r"/viewers/([a-f0-9]{32})/([a-z]+)", self.path)
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                limit = 28 * 1024 * 1024 if match and match[2] == "prepare" else 4096
+                limit = {"prepare": 28 * 1024 * 1024, "inbox": 512 * 1024, "start": 512 * 1024}.get(
+                    match[2] if match else "", 4096,
+                )
                 if not match or not 0 < size <= limit:
                     raise ValueError
                 data = json.loads(self.rfile.read(size))
@@ -259,7 +297,7 @@ def make_handler(service, loop, secret):
                 return
             future = asyncio.run_coroutine_threadsafe(service.request(*match.groups(), data), loop)
             try:
-                result = future.result(timeout=26 if match[2] in ("prepare", "readback", "status") else 14)
+                result = future.result(timeout={"inbox": 48, "prepare": 26, "readback": 26, "status": 26}.get(match[2], 14))
             except OfferUpPageError as error:
                 self.reply(409, {"error": str(error), "code": error.code})
             except ViewerError as error:

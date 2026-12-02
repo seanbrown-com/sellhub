@@ -7,6 +7,13 @@
 - [ ] Restart worker and beat and confirm a job queued while both were down is recovered.
 - [ ] Enable scheduled backups and verify a database and photo restore in a separate project.
 
+## OfferUp browser pilot
+
+- [ ] Use the authorized seller to verify the public profile, encrypted session recovery, and permitted sign-in flow through the private viewer.
+- [ ] Use a specifically approved test item to check the live form, photo upload, owner submission, exact listing URL, seller identity and independent price readback. Reuse the saved field labels on a subsequent draft.
+- [ ] Check live status and verify an approved price change and removal where the tracked page exposes seller and listing status. Test the manual closure path when marketplace evidence is unavailable.
+- [ ] With separate inbox permission, confirm the desktop inbox exposes stable identifiers and timestamps. Import an authorized test conversation twice, then verify reconnect and pause behavior.
+
 ## Deferred credentialed marketplace checks
 
 Resume these after more of the original specification is implemented. Keep them open until the provider has confirmed the real outcomes.

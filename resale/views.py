@@ -33,7 +33,7 @@ from .forms import (
 from .inventory import audit, check_edit, delete_photo_file, invalidate, review_values, store_photos
 from .media import DELIVERY_AGE, SALT
 from .models import (
-    Channel, Comparable, ComparableKind, Connection, Item, ItemKind, ItemRevision, ItemStatus, Listing, ListingDraft, ListingState,
+    BrowserInboxConfig, Channel, Comparable, ComparableKind, Connection, Item, ItemKind, ItemRevision, ItemStatus, Listing, ListingDraft, ListingState,
     LoginWindow, Operation, OperationKind, OperationState, Photo, PriceSnapshot, Sale, SellerEnvironment, Tag, Thread,
 )
 from .operations import IN_PROGRESS, approve_publish, confirm_ended, end_job, enqueue, mark_sold, refresh_item, register_assisted
@@ -822,11 +822,15 @@ def connection_action(request, connection_id):
     return redirect("connections")
 
 
+@never_cache
 def inbox(request, thread_id=None):
-    threads = Thread.objects.filter(connection__owner=request.user).select_related("connection")[:100]
-    thread = get_object_or_404(Thread, connection__owner=request.user, pk=thread_id) if thread_id else None
+    owned_threads = Thread.objects.filter(Q(connection__owner=request.user) | Q(browser_account__owner=request.user))
+    threads = owned_threads.select_related("connection", "browser_account")[:100]
+    thread = get_object_or_404(owned_threads, pk=thread_id) if thread_id else None
     last = Operation.objects.filter(owner=request.user, kind=OperationKind.INBOX).order_by("-created_at").first()
-    return render(request, "resale/inbox.html", {"threads": threads, "thread": thread, "last": last})
+    browser_inboxes = BrowserInboxConfig.objects.filter(account__owner=request.user).select_related("account")
+    return render(request, "resale/inbox.html", {"threads": threads, "thread": thread, "last": last,
+                                                "browser_inboxes": browser_inboxes})
 
 
 @require_POST

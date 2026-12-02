@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block title %}OfferUp inbox · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<div class="page-title"><div><h1>OfferUp inbox</h1><p class="muted">{{ account.label }}</p></div></div>
+<section class="panel flow">
+  <p>With your verified seller, open <strong>Inbox → View All Messages</strong> on OfferUp. Map the inbox and conversation controls from that page. Conversation links and message rows need stable IDs, and each message needs a timestamp with a timezone.</p>
+  <p><a href="{% url 'offerup_permission' account.pk %}">Review read permission</a> · <a href="{% url 'interactive_viewer' account.pk %}">Open seller viewer</a> · <a href="{% url 'inbox' %}">Open Sell Hub inbox</a></p>
+  {% if config %}
+  <dl>
+    <dt>Status</dt><dd>{{ config.state|cut:"_"|capfirst }}{% if config.notice %} · {{ config.notice }}{% endif %}</dd>
+    {% if config.last_synced_at %}<dt>Last successful read</dt><dd>{{ config.last_synced_at|date:"M j, Y H:i T" }}</dd>{% endif %}
+    {% if config.next_sync_at %}<dt>Next check</dt><dd>{{ config.next_sync_at|date:"M j, Y H:i T" }}</dd>{% endif %}
+  </dl>
+  <form method="post" class="inline">{% csrf_token %}
+    {% if permitted %}<button name="action" value="sync">Sync now</button>{% endif %}
+    {% if config.next_sync_at %}<button name="action" value="pause">Pause sync</button>{% endif %}
+  </form>
+  {% endif %}
+  {% if permitted %}
+  <form method="post" class="flow">{% csrf_token %}{{ form.as_p }}
+    <div><button class="primary" name="action" value="save">Save mapping and check inbox</button></div>
+  </form>
+  {% else %}
+  <p>Record read permission for this seller to configure its inbox.</p>
+  {% endif %}
+</section>
+{% endblock %}

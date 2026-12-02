@@ -30,6 +30,7 @@ from .recognition import identify
 from .workflow_demo import run_demo
 from .workflow_lifecycle import connect_demo, end_demo, publish_demo
 from .workflow_inventory import inventory_values
+from .workflow_inbox import queue_due_inboxes, run_browser_inbox
 from .workflow_recording import record_demo
 from .workflow_sessions import purge_expired_browser_data
 from .models import ListingState as LS
@@ -210,6 +211,8 @@ def run_operation(op_id):
                                                     channel=Channel.EBAY)
                 save_inbox(connection, retrieve(connection, access_token(connection)))
                 finish(op, OperationState.VERIFIED, "eBay inbox refreshed.")
+            elif op.kind == OperationKind.BROWSER_INBOX:
+                run_browser_inbox(op)
             elif op.kind == OperationKind.WORKFLOW_TEST:
                 version = op.workflow_version
                 if not version or version.definition.owner_id != op.owner_id or op.item_id:
@@ -252,6 +255,11 @@ def dispatch_due():
     ready = list(Operation.objects.filter(due(timezone.now())).order_by("created_at").values_list("pk", flat=True)[:100])
     for op_id in ready:
         run_operation.delay(str(op_id))
+
+
+@shared_task
+def schedule_browser_inboxes():
+    queue_due_inboxes()
 
 
 @shared_task

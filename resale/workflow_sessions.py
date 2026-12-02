@@ -74,11 +74,15 @@ def storage_for(account, owner_id, action):
     session = BrowserWorkflowSession.objects.filter(account=account, expires_at__gt=timezone.now()).first()
     if not session:
         raise ProviderError("Connect the demo browser session again before running this action.")
+    return decrypt_session(account, session)
+
+
+@sensitive_variables("session")
+def decrypt_session(account, session):
     try:
-        state = json.loads(session_cipher(account).decrypt(session.encrypted_state.encode()))
+        return json.loads(session_cipher(account).decrypt(session.encrypted_state.encode()))
     except (InvalidToken, ValueError):
         raise ProviderError("The saved browser session could not be read. Connect it again.") from None
-    return state
 
 
 @transaction.atomic
