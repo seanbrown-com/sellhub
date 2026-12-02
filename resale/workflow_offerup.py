@@ -17,7 +17,7 @@ from .operations import refresh_item
 from .providers.base import ProviderError
 from .photo_manifest import file_payloads
 from .workflow_inventory import inventory_snapshot
-from .workflow_viewer import ViewerError, offerup_viewer_allowed, viewer_request
+from .workflow_viewer import ViewerError, offerup_browser_enabled, offerup_viewer_allowed, viewer_request
 
 
 class FormLabels(forms.Form):
@@ -64,17 +64,27 @@ def checked_draft(draft):
 @never_cache
 def offerup_draft(request, pk):
     draft = approved_offerup_draft(request, pk)
-    active = request.session.get("browser_viewer", {})
-    account = BrowserWorkflowAccount.objects.filter(pk=active.get("account"), owner=request.user,
-                                                     marketplace=Channel.OFFERUP).first()
+    try:
+        account, _ = active_offerup_connection(request)
+    except ProviderError:
+        account = None
+    seller_accounts = []
+    if not account and offerup_browser_enabled():
+        registered = BrowserWorkflowAccount.objects.filter(
+            owner=request.user, marketplace=Channel.OFFERUP, revoked_at__isnull=True,
+        ).order_by("label")
+        seller_accounts = [seller for seller in registered if offerup_viewer_allowed(seller, "publish")]
     saved = account.offerup_form_labels if account else {}
-    if saved.get("profile") != active.get("profile"):
+    profile = account.browser_session.remote_identity if account else None
+    if saved.get("profile") != profile:
         saved = {}
+    prepared = request.session.get("offerup_prepared", {})
     return render(request, "resale/offerup_draft.html", {
         "draft": draft, "form": FormLabels(initial=saved.get("form")),
         "readback_form": ReadbackLabels(initial=saved.get("readback")),
-        "prepared": request.session.get("offerup_prepared", {}).get("draft") == draft.pk,
-        "viewer_pk": request.session.get("browser_viewer", {}).get("account"),
+        "prepared": bool(account and prepared.get("draft") == draft.pk
+                         and prepared.get("account") == account.pk and prepared.get("profile") == profile),
+        "viewer_pk": account.pk if account else None, "seller_accounts": seller_accounts,
     })
 
 

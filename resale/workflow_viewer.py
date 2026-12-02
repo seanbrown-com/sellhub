@@ -30,6 +30,10 @@ def viewer_enabled():
     return bool(settings.BROWSER_VIEWER_URL and len(settings.BROWSER_VIEWER_KEY) >= 32)
 
 
+def offerup_browser_enabled():
+    return viewer_enabled() and settings.OFFERUP_VIEWER_ENABLED
+
+
 def viewer_account(request, pk, *, lock=False):
     if not viewer_enabled():
         raise Http404
@@ -42,7 +46,7 @@ def viewer_account(request, pk, *, lock=False):
 
 def offerup_viewer_allowed(account, action=None):
     actions = (action,) if action else BrowserPermissionAttestation.Action.values
-    return (viewer_enabled() and settings.OFFERUP_VIEWER_ENABLED and account.marketplace == Channel.OFFERUP
+    return (offerup_browser_enabled() and account.marketplace == Channel.OFFERUP
             and account.revoked_at is None and any(has_attestation(account, supported) for supported in actions))
 
 

@@ -77,14 +77,22 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(owne
     account = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="offerup", label="Seller")
     BrowserPermissionAttestation.objects.create(account=account, action="publish", granted=True, recorded_by=owner)
     save_session(account, {"cookies": [], "origins": []}, remote_identity=PROFILE)
-    session = owner_client.session
-    session["browser_viewer"] = {"account": account.pk, "id": "private-viewer", "profile": PROFILE}
-    session.save()
     draft = ListingDraft.objects.create(item=priced, channel="offerup", revision=priced.revision,
                                         approved_at=timezone.now(), snapshot={
         "title": "Approved title", "body": "Approved copy", "price": "125.00",
         "photo_ids": list(priced.photos.values_list("pk", flat=True)),
     })
+    item_url = reverse("detail", args=[priced.pk])
+    draft_url = reverse("offerup_draft", args=[draft.pk])
+    assert draft_url.encode() in owner_client.get(item_url).content
+    draft_page = owner_client.get(draft_url).content
+    assert reverse("interactive_viewer", args=[account.pk]).encode() in draft_page
+    assert b"Fill approved fields" not in draft_page
+
+    session = owner_client.session
+    session["browser_viewer"] = {"account": account.pk, "id": "private-viewer", "profile": PROFILE}
+    session.save()
+    assert b"Fill approved fields" in owner_client.get(draft_url).content
     calls = []
     evidence = {"url": "https://example.org/fake", "remote_id": "fake"}
 
@@ -114,3 +122,5 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(owne
     listing = Listing.objects.get()
     assert listing.browser_account == account and listing.verification_source == "marketplace"
     assert listing.url == ITEM_URL and owner_client.post(verify, readback).status_code == 404
+    item_page = owner_client.get(item_url).content
+    assert b"View tracked OfferUp listing" in item_page and draft_url.encode() not in item_page

@@ -4,8 +4,9 @@
 <a class="back" href="{% url 'detail' draft.item_id %}#previews">← Listing previews</a>
 <div class="page-title"><div><h1>Prepare OfferUp listing</h1><p class="muted">{{ draft.snapshot.title }} · USD {{ draft.snapshot.price }}</p></div></div>
 <section class="panel flow">
-  {% if viewer_pk %}<p><a href="{% url 'interactive_viewer' viewer_pk %}" target="_blank" rel="noopener">Open OfferUp viewer</a></p>{% endif %}
-  <p>Verify the seller session and open the posting form in the viewer. Enter the exact control labels from that form.</p>
+  {% if viewer_pk %}
+  <p><a href="{% url 'interactive_viewer' viewer_pk %}" target="_blank" rel="noopener">Open OfferUp viewer</a></p>
+  <p>Open the posting form in the verified seller's viewer. Enter the exact control labels from that form.</p>
   <form method="post" action="{% url 'prepare_offerup_draft' draft.pk %}" class="flow">
     {% csrf_token %}{{ form.as_p }}
     <div><button>Fill approved fields</button></div>
@@ -17,6 +18,17 @@
     {% csrf_token %}{{ readback_form.as_p }}
     <div><button class="primary">Verify and register listing</button></div>
   </form>
+  {% endif %}
+  {% else %}
+  {% if seller_accounts %}
+  <p>Open the viewer for the seller you want to use. Verify the seller session, then refresh this page.</p>
+  {% for seller in seller_accounts %}
+  <p><a class="button" href="{% url 'interactive_viewer' seller.pk %}" target="_blank" rel="noopener">Open viewer for {{ seller.label }}</a></p>
+  {% endfor %}
+  {% else %}
+  <p>Set up an OfferUp seller with permission to prepare listings before opening the viewer.</p>
+  <p><a class="button" href="{% url 'browser_accounts' %}">Manage browser accounts</a></p>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}
