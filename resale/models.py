@@ -254,7 +254,9 @@ class Listing(models.Model):
     remote_id = models.CharField(max_length=180, blank=True)
     url = models.URLField(max_length=800, blank=True)
     state = models.CharField(max_length=24, choices=ListingState)
-    observed_state = models.CharField(max_length=24, choices=ListingState, blank=True)
+    observed_state = models.CharField(max_length=24, choices=[
+        *ListingState.choices, ("expired", "Expired"), ("removed", "Removed"), ("suspended", "Suspended"),
+    ], blank=True)
     price = money(null=True, blank=True)
     verification_source = models.CharField(max_length=16, blank=True)
     last_verified_at = models.DateTimeField(null=True, blank=True)
@@ -316,7 +318,14 @@ class BrowserWorkflowAccount(models.Model):
 
 class BrowserPermissionAttestation(models.Model):
     account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.CASCADE, related_name="permission_attestations")
-    action = models.CharField(max_length=12, choices=[("publish", "Publish"), ("end", "End listings"), ("inbox", "Read inbox")])
+    class Action(models.TextChoices):
+        PUBLISH = "publish", "Prepare listings"
+        CHECK = "check", "Check listing status"
+        UPDATE = "update", "Verify listing edits"
+        END = "end", "Verify listing removal"
+        INBOX = "inbox", "Read inbox"
+
+    action = models.CharField(max_length=12, choices=Action)
     granted = models.BooleanField()
     recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     expires_on = models.DateField(null=True, blank=True)

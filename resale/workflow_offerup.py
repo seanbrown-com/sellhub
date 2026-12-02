@@ -5,7 +5,6 @@ from deploy.offerup_page import listing_identity
 from django import forms
 from django.contrib import messages
 from django.db import IntegrityError, transaction
-from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -37,12 +36,12 @@ def approved_offerup_draft(request, pk):
                             channel=Channel.OFFERUP, approved_at__isnull=False, listing__isnull=True)
 
 
-def active_offerup_connection(request):
+def active_offerup_connection(request, action="publish"):
     active = request.session.get("browser_viewer", {})
     account = BrowserWorkflowAccount.objects.filter(pk=active.get("account"), owner=request.user,
                                                      marketplace=Channel.OFFERUP).select_related("browser_session").first()
     session = getattr(account, "browser_session", None)
-    if (not account or not offerup_viewer_allowed(account) or not session or session.expires_at <= timezone.now()
+    if (not account or not offerup_viewer_allowed(account, action) or not session or session.expires_at <= timezone.now()
             or session.remote_identity != active.get("profile") or not active.get("id")):
         raise ProviderError("Open the OfferUp viewer and verify the seller session first.")
     return account, active["id"]
@@ -119,7 +118,7 @@ def verify_offerup_draft(request, pk):
         with transaction.atomic():
             item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
             account = BrowserWorkflowAccount.objects.select_for_update().get(pk=account.pk, owner=request.user)
-            if not offerup_viewer_allowed(account):
+            if not offerup_viewer_allowed(account, "publish"):
                 raise ProviderError("OfferUp publishing permission is no longer active.")
             draft.refresh_from_db()
             draft.item = item

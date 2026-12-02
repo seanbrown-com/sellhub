@@ -13,7 +13,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_POST
 
-from .models import BrowserWorkflowAccount, Channel
+from .models import BrowserPermissionAttestation, BrowserWorkflowAccount, Channel
 from .providers.base import ProviderError
 from .workflow_capabilities import capabilities, has_attestation
 from .workflow_sessions import DEMO_COOKIE, demo_cookie, demo_identity_matches, save_session
@@ -37,9 +37,10 @@ def viewer_account(request, pk, *, lock=False):
     return account
 
 
-def offerup_viewer_allowed(account):
+def offerup_viewer_allowed(account, action=None):
+    actions = (action,) if action else BrowserPermissionAttestation.Action.values
     return (viewer_enabled() and settings.OFFERUP_VIEWER_ENABLED and account.marketplace == Channel.OFFERUP
-            and account.revoked_at is None and has_attestation(account, "publish"))
+            and account.revoked_at is None and any(has_attestation(account, supported) for supported in actions))
 
 
 def viewer_id(request, account):
@@ -55,7 +56,7 @@ def viewer_request(key, action, data=None):
         response = httpx.post(
             f"{settings.BROWSER_VIEWER_URL.rstrip('/')}/viewers/{key}/{action}", json=data or {},
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
-            timeout=httpx.Timeout(28 if action in ("prepare", "readback") else 16, connect=3), trust_env=False,
+            timeout=httpx.Timeout(28 if action in ("prepare", "readback", "status") else 16, connect=3), trust_env=False,
         )
         result = response.json()
     except (httpx.HTTPError, ValueError):

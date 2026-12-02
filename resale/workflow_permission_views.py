@@ -10,7 +10,8 @@ from .models import BrowserPermissionAttestation, BrowserWorkflowAccount, Channe
 
 
 class OfferUpPermissionForm(forms.Form):
-    confirm = forms.BooleanField(label="I confirm OfferUp granted this account permission to automate publishing")
+    action = forms.ChoiceField(choices=BrowserPermissionAttestation.Action.choices, initial="publish")
+    confirm = forms.BooleanField(label="I confirm OfferUp granted this account permission for the selected action")
     expires_on = forms.DateField(required=False, label="Permission expiry date (if specified)",
                                 widget=forms.DateInput(attrs={"type": "date"}))
 
@@ -29,7 +30,7 @@ def owned_offerup_account(request, pk, *, lock=False):
 def permission_page(request, account, form, *, status=200):
     return render(request, "resale/offerup_permission.html", {
         "account": account, "form": form,
-        "reviews": account.permission_attestations.filter(action="publish"),
+        "reviews": account.permission_attestations.all(),
     }, status=status)
 
 
@@ -43,17 +44,20 @@ def offerup_permission(request, pk):
 @transaction.atomic
 def save_offerup_permission(request, pk):
     account = owned_offerup_account(request, pk, lock=True)
-    current = account.permission_attestations.filter(action="publish").first()
+    action = request.POST.get("action", "publish")
+    if action not in BrowserPermissionAttestation.Action.values:
+        return permission_page(request, account, OfferUpPermissionForm(request.POST), status=400)
+    current = account.permission_attestations.filter(action=action).first()
     granted = request.POST.get("decision") != "withdraw"
     expiry = None
     if granted:
-        form = OfferUpPermissionForm(request.POST)
+        form = OfferUpPermissionForm({"action": action, **request.POST.dict()})
         if not form.is_valid():
             return permission_page(request, account, form, status=400)
         expiry = form.cleaned_data["expires_on"]
     if not current or (current.granted, current.expires_on) != (granted, expiry):
         BrowserPermissionAttestation.objects.create(
-            account=account, action="publish", granted=granted, recorded_by=request.user, expires_on=expiry,
+            account=account, action=action, granted=granted, recorded_by=request.user, expires_on=expiry,
         )
-    messages.success(request, "OfferUp publishing permission attestation saved." if granted else "Attestation withdrawn.")
+    messages.success(request, "OfferUp permission attestation saved." if granted else "Attestation withdrawn.")
     return redirect("offerup_permission", pk=account.pk)

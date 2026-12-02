@@ -1,12 +1,12 @@
 {% extends 'base.html' %}
-{% block title %}OfferUp publishing permission · Sell Hub{% endblock %}
+{% block title %}OfferUp browser permissions · Sell Hub{% endblock %}
 {% block content %}
 <a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
-<div class="page-title"><div><h1>OfferUp publishing permission</h1><p class="muted">{{ account.label }}</p></div></div>
+<div class="page-title"><div><h1>OfferUp browser permissions</h1><p class="muted">{{ account.label }}</p></div></div>
 <div class="settings-grid">
   <section class="panel">
     <h2>Record your attestation</h2>
-    <p>This records your account’s publishing permission for the pilot. OfferUp listings currently use the assisted workflow.</p>
+    <p>Record the actions covered by OfferUp’s permission for this account.</p>
     <form method="post" action="{% url 'save_offerup_permission' account.pk %}" class="flow">
       {% csrf_token %}{{ form.as_p }}
       <div><button class="primary">Save attestation</button></div>
@@ -15,11 +15,11 @@
   <section class="panel">
     <h2>Permission history</h2>
     {% for review in reviews %}
-      <p>{% if review.granted %}Owner attested publishing permission{% else %}Owner withdrew attestation{% endif %} · {{ review.recorded_at|date:"M j, Y H:i" }}{% if review.expires_on %} · Expires {{ review.expires_on|date:"M j, Y" }}{% endif %}</p>
-    {% empty %}<p>Publishing permission has not been recorded.</p>{% endfor %}
-    {% if reviews.0.granted %}
+      <p>{% if review.granted %}{{ review.get_action_display }} granted{% else %}{{ review.get_action_display }} withdrawn{% endif %} · {{ review.recorded_at|date:"M j, Y H:i" }}{% if review.expires_on %} · Expires {{ review.expires_on|date:"M j, Y" }}{% endif %}</p>
+    {% empty %}<p>No actions have been recorded.</p>{% endfor %}
+    {% if reviews %}
       <form method="post" action="{% url 'save_offerup_permission' account.pk %}">
-        {% csrf_token %}<button name="decision" value="withdraw">Withdraw attestation</button>
+        {% csrf_token %}<label for="withdraw-action">Action to withdraw</label> <select id="withdraw-action" name="action">{% for value, label in form.action.field.choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select> <button name="decision" value="withdraw">Withdraw attestation</button>
       </form>
     {% endif %}
   </section>

@@ -19,7 +19,7 @@
       <strong>{{ account.label }}</strong> · {{ account.get_marketplace_display }}
       <p>{{ status }}</p>
       {% if account.marketplace == "offerup" and not account.revoked_at %}
-      <p><a href="{% url 'offerup_permission' account.pk %}">OfferUp publishing permission</a></p>
+      <p><a href="{% url 'offerup_permission' account.pk %}">OfferUp browser permissions</a></p>
       {% endif %}
       {% if live_viewer %}
       {% if account.browser_session.remote_identity and account.browser_session.expires_at > now %}

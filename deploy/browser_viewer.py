@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.async_api import async_playwright
 
-from .offerup_page import OfferUpPageError, prepare_listing, verify_listing
+from .offerup_page import OfferUpPageError, listing_identity, prepare_listing, verify_listing, verify_status
 from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
 
 VIEWPORT = {"width": 800, "height": 480}
@@ -127,11 +127,20 @@ class Viewer:
                 finally:
                     self.read_only = False
                 return {}
-            elif action == "readback":
+            elif action in {"readback", "status", "showlisting"}:
                 if not self.profile or not self.verified:
                     raise ViewerError("Verify the OfferUp session before reading a listing.")
                 self.read_only = True
                 try:
+                    if action == "showlisting":
+                        remote_id = data["remote_id"]
+                        url = OFFERUP_HOME + "item/detail/" + remote_id
+                        if listing_identity(url) != remote_id:
+                            raise ViewerError("Invalid OfferUp listing ID.")
+                        await self.page.goto(url, wait_until="domcontentloaded", timeout=10_000)
+                        return {}
+                    if action == "status":
+                        return await verify_status(self.page, self.profile, **data)
                     return await verify_listing(self.page, self.profile, data["title"], data["price"],
                                                 data["seller_label"], data["price_label"])
                 finally:
@@ -235,7 +244,7 @@ def make_handler(service, loop, secret):
                 return
             future = asyncio.run_coroutine_threadsafe(service.request(*match.groups(), data), loop)
             try:
-                result = future.result(timeout=26 if match[2] in ("prepare", "readback") else 14)
+                result = future.result(timeout=26 if match[2] in ("prepare", "readback", "status") else 14)
             except (ViewerError, OfferUpPageError) as error:
                 self.reply(409, {"error": str(error)})
             except Exception:

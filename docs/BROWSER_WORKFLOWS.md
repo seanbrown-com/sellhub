@@ -65,6 +65,12 @@ Register the intended OfferUp seller under **Browser accounts**. Open **OfferUp 
 
 The pilot fills approved listing fields in the desktop posting form. Approve an OfferUp preview, then choose **Prepare in OfferUp browser**. In your connected viewer, open the posting form and identify its title, description, price, and file input labels. Fill the approved draft, review the remaining category, condition and location fields, and post inside OfferUp. Open the resulting listing in the same viewer and supply the visible seller link text and price control label. Sell Hub reloads the listing and checks its identity, seller, title and price before adding it to inventory. [OfferUp desktop posting instructions](https://help.offerup.com/hc/en-us/articles/360031987592-Post-an-item-to-sell)
 
+### OfferUp listing cleanup and price changes
+
+After marking an item sold, open **Verify in OfferUp browser** on its tracked listing. Archive or mark the listing sold using OfferUp's seller controls. OfferUp documents these controls for its mobile app. The Sell Hub viewer can check an explicit status only when the exact listing and seller are identifiable on the resulting page. If a listing disappears or the site omits its status, the cleanup task stays open for manual confirmation. An independently read sold or archived status closes that listing. [OfferUp listing changes](https://help.offerup.com/hc/en-us/articles/360032335951-Update-an-item-listing)
+
+For a price change, approve the new ask in inventory, edit the existing OfferUp listing, and use **Verify price edit**. The stored price changes after the listing displays the same ask. The status, edit, and removal checks each use the corresponding account permission.
+
 ### Interactive seller browser
 
 Append `deploy/compose.viewer.yaml:deploy/compose.offerup.yaml` to the existing browser-enabled `COMPOSE_FILE` on the deployed checkout. Set `SELLHUB_BROWSER_VIEWER_KEY` to a private value generated with `openssl rand -hex 32`, then rebuild the Compose stack. The viewer and OfferUp egress relay use private networks and publish no ports.

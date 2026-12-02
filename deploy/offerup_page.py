@@ -50,22 +50,47 @@ async def prepare_listing(page, values, labels, photos):
     await upload.set_input_files(files)
 
 
-async def verify_listing(page, profile, title, price, seller_label, price_label):
-    remote_id = listing_identity(page.url)
-    if not remote_id:
-        raise OfferUpPageError("Open the OfferUp listing page after posting.")
-    await page.reload(wait_until="domcontentloaded", timeout=10_000)
-    if listing_identity(page.url) != remote_id:
-        raise OfferUpPageError("OfferUp did not return the same listing after reload.")
-    await visible_control(page.get_by_role("heading", name=title, exact=True), "approved title")
+async def refresh_listing(page, profile, remote_id, seller_label):
+    if not remote_id or listing_identity(page.url) != remote_id:
+        raise OfferUpPageError("Open the exact OfferUp listing in the viewer.")
+    response = await page.reload(wait_until="domcontentloaded", timeout=10_000)
+    if response is None or not response.ok or listing_identity(page.url) != remote_id:
+        raise OfferUpPageError("OfferUp did not return that listing after reload.")
     seller = await visible_control(page.get_by_role("link", name=seller_label, exact=True), "seller profile")
     if profile_identity(urljoin(page.url, await seller.get_attribute("href") or "")) != profile:
         raise OfferUpPageError("The listing seller did not match the connected account.")
+
+
+async def displayed_price(page, price_label):
     amount = await visible_control(page.get_by_label(price_label, exact=True), "price")
     try:
-        shown_price = Decimal((await amount.inner_text()).strip().removeprefix("$").replace(",", ""))
+        price = Decimal((await amount.inner_text()).strip().removeprefix("$").replace(",", ""))
     except InvalidOperation:
         raise OfferUpPageError("The displayed OfferUp price could not be read.") from None
-    if shown_price != Decimal(price):
+    if not price.is_finite() or price <= 0:
+        raise OfferUpPageError("The displayed OfferUp price could not be read.")
+    return price
+
+
+async def verify_listing(page, profile, title, price, seller_label, price_label):
+    remote_id = listing_identity(page.url)
+    await refresh_listing(page, profile, remote_id, seller_label)
+    await visible_control(page.get_by_role("heading", name=title, exact=True), "approved title")
+    if await displayed_price(page, price_label) != Decimal(price):
         raise OfferUpPageError("The published OfferUp price did not match the approved draft.")
     return {"remote_id": remote_id, "url": OFFERUP_HOME + "item/detail/" + remote_id}
+
+
+async def verify_status(page, profile, remote_id, seller_label, status_label, price_label=""):
+    await refresh_listing(page, profile, remote_id, seller_label)
+    control = await visible_control(page.get_by_label(status_label, exact=True), "listing status")
+    state = {"available": "active", "active": "active", "sold": "sold", "archived": "ended",
+             "expired": "expired", "removed": "removed", "suspended": "suspended"}.get(
+        (await control.inner_text()).strip().casefold(),
+    )
+    if not state:
+        raise OfferUpPageError("The listing does not display a recognizable status.")
+    result = {"remote_id": remote_id, "state": state}
+    if price_label and state == "active":
+        result["price"] = str(await displayed_price(page, price_label))
+    return result
