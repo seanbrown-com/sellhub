@@ -8,7 +8,8 @@ from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Operation, O
 from .operations import assert_lease, finish, locked
 from .providers.base import ProviderError
 from .workflow_capabilities import require_capability
-from .workflow_demo import DEMO_ITEMS, demo_sign_in, mapped_values, run_demo, submit_demo_end
+from .workflow_demo import DEMO_ITEMS, demo_sign_in, demo_values, mapped_values, run_demo, submit_demo_end
+from .workflow_demo_media import demo_media_id
 from .workflow_inventory import check_snapshot, inventory_values
 from .workflow_sessions import save_session, storage_for, view_expires_at
 
@@ -50,7 +51,7 @@ def connect_demo(op):
 
 
 @transaction.atomic
-def write_demo_result(op, action, *, fields=None, listing_id=None):
+def write_demo_result(op, action, *, fields=None, listing_id=None, photo_receipts=None):
     if action == "publish" and (inventory := op.payload.get("inventory")):
         check_snapshot(op.owner_id, inventory, lock=True)
     _, current = locked(op.pk)
@@ -59,7 +60,9 @@ def write_demo_result(op, action, *, fields=None, listing_id=None):
     require_capability(account, op.owner_id, action)
     if action == "publish":
         listing, _ = DemoMarketplaceListing.objects.get_or_create(
-            publish_operation=current, defaults={"account": account, "title": fields["title"], "fields": fields},
+            publish_operation=current, defaults={
+                "account": account, "title": fields["title"], "fields": fields, "photo_receipts": photo_receipts,
+            },
         )
     else:
         listing = DemoMarketplaceListing.objects.get(pk=listing_id, account=account)
@@ -92,18 +95,25 @@ def publish_demo(op):
     mapped = mapped_values(version.document, {f"listing.{name}": value for name, value in approved.items()})
     fields = {name: mapped[f"listing.{name}"] for name in approved}
     owned_listing = DemoMarketplaceListing.objects.filter(account=op.browser_account, publish_operation=op)
+    values = inventory_values(op.owner_id, snapshot) if snapshot else demo_values(fixture)
+    expected_photos = [demo_media_id(file) for file in values["listing.photo_files"]]
     results = []
     if not owned_listing.exists():
-        values = inventory_values(op.owner_id, snapshot) if snapshot else None
         passed, results = run_demo(version, fixture, values=values, submit=True,
                                    account=op.browser_account, storage_state=state)
         if not passed:
             return finish(op, OperationState.FAILED, "Demo publication stopped at a failed step.", result=results)
-        write_demo_result(op, "publish", fields=fields)
+        evidence = next((step["upload"]["media_ids"] for step in results if "upload" in step), [])
+        if evidence != expected_photos:
+            return finish(op, OperationState.MANUAL, "The accepted demo photos could not be matched.")
+        write_demo_result(op, "publish", fields=fields, photo_receipts=evidence)
     listing = owned_listing.first()
     if not listing or listing.fields != fields:
         raise ProviderError("The persisted demo listing could not be verified.")
-    proof = {"id": "readback", "outcome": "Passed", "message": f"Verified demo listing {listing.pk}."}
+    if listing.photo_receipts != expected_photos:
+        return finish(op, OperationState.MANUAL, "REMOTE_PHOTO_MISMATCH · The demo listing photos could not be verified.")
+    proof = {"id": "readback", "outcome": "Passed",
+             "message": f"Verified demo listing {listing.pk} and its {len(expected_photos)} photos."}
     if results:
         # Replace the deferred verification step with evidence from a separate read.
         proof["id"] = results[-1]["id"]

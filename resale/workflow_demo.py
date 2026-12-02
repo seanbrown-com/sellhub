@@ -12,8 +12,10 @@ from django.views.decorators.debug import sensitive_variables
 from PIL import Image
 
 from .providers.base import ProviderError
+from .workflow_demo_media import DemoMedia, demo_media_id
 from .workflow_schema import DEMO_ORIGIN, DEMO_PATH, validate_document, workflow_digest
 from .workflow_sessions import demo_cookie, demo_identity_matches
+from .workflow_upload import UploadError, default_upload, execute_upload
 
 
 DEMO_URL = DEMO_ORIGIN + DEMO_PATH
@@ -97,16 +99,16 @@ def run_step(page, step, values, *, submit):
         page.goto(DEMO_URL, wait_until="domcontentloaded")
         return "Opened demo form."
     locator = find_locator(page, step["locator"])
+    if action in {"set_files", "upload_photos"}:
+        step_config = default_upload(step["locator"]) if action == "set_files" else step
+        receipt = execute_upload(page, locator, values["listing.photo_files"], step_config)
+        values["_photo_receipt"] = receipt
+        return f"Attached {receipt.count} photos. Upload completion verified in {receipt.elapsed_ms} ms."
     count = locator.count()
     if count == 0:
         raise DemoStepError("Locator found no elements.")
     if count != 1:
         raise DemoStepError("Locator matched more than one element.")
-    if action == "set_files":
-        if locator.get_attribute("type") != "file":
-            raise DemoStepError("The locator must identify a file input.")
-        locator.set_input_files(values[step["bind"]])
-        return "Attached the selected photos."
     if action == "click" and step["safety_class"] == "final_submit":
         if locator.get_attribute("type") != "submit":
             raise DemoStepError("The final locator must identify the demo submit button.")
@@ -114,9 +116,13 @@ def run_step(page, step, values, *, submit):
         for field, binding in DEMO_FIELDS.items():
             if page.locator(f'[name="{field}"]').input_value() != values[f"listing.{binding}"]:
                 raise DemoStepError(f"The demo {field} did not match the selected fixture.")
-        photos = page.get_by_test_id("photos").evaluate("(input) => input.files.length")
-        if photos != len(values["listing.photo_files"]):
-            raise DemoStepError("The demo form does not contain the expected photos.")
+        expected = tuple(demo_media_id(photo) for photo in values["listing.photo_files"])
+        receipt = values.get("_photo_receipt")
+        if (not receipt or receipt.media_ids != expected
+                or page.locator('[name="photo_receipts"]').input_value() != ",".join(expected)
+                or page.get_by_test_id("photo-upload-error").count()
+                or page.get_by_test_id("photo-upload-busy").count()):
+            raise DemoStepError("The demo form does not have a verified upload for each approved photo.")
         if submit:
             locator.click()
             return "Submitted fixture data to the demo marketplace."
@@ -188,7 +194,8 @@ def offline_browser(handler, *, storage_state=None):
 
 
 @sensitive_variables("storage_state")
-def run_demo(version, fixture=None, *, values=None, submit=False, account=None, storage_state=None):
+def run_demo(version, fixture=None, *, values=None, submit=False, account=None, storage_state=None,
+             upload_scenario="ready"):
     try:
         document = validate_document(version.document)
     except ValidationError:
@@ -196,13 +203,15 @@ def run_demo(version, fixture=None, *, values=None, submit=False, account=None, 
     if version.digest != workflow_digest(document) or (values is None and fixture not in DEMO_ITEMS):
         raise ProviderError("The workflow version or demo input could not be verified.")
 
-    html = render_to_string("resale/workflow_demo.html")
+    html = render_to_string("resale/workflow_demo.html", {"upload_scenario": upload_scenario})
     if values is None:
         values = demo_values(fixture)
     values = mapped_values(document, values)
     posted_values = {field: [re.sub(r"\r\n|\r|\n", "\r\n", values[f"listing.{binding}"])]
                      for field, binding in DEMO_FIELDS.items()}
-    posted_values["photos"] = [photo["name"] for photo in values["listing.photo_files"]]
+    media = DemoMedia(values["listing.photo_files"], upload_scenario)
+    expected_ids = [demo_media_id(photo) for photo in values["listing.photo_files"]]
+    posted_values["photo_receipts"] = [",".join(expected_ids)]
     posted = False
 
     def handle(route):
@@ -213,7 +222,9 @@ def run_demo(version, fixture=None, *, values=None, submit=False, account=None, 
         if request.method == "GET" and request.url == DEMO_URL and request.resource_type == "document":
             route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
             return True
-        if (submit and not posted and request.method == "POST" and request.url == PUBLISH_URL
+        if media.serve(route):
+            return True
+        if (submit and not posted and media.ids == expected_ids and request.method == "POST" and request.url == PUBLISH_URL
                 and parse_qs(request.post_data or "", max_num_fields=len(DEMO_FIELDS) + 8) == posted_values):
             posted = True
             route.fulfill(status=200, content_type="text/html", body="<h1>Demo submission received</h1>")
@@ -236,11 +247,19 @@ def run_demo(version, fixture=None, *, values=None, submit=False, account=None, 
                     raise DemoStepError("The browser attempted navigation outside the demo workflow.")
                 if action == "verify" and submit and not posted:
                     raise DemoStepError("The demo marketplace did not receive a matching submission.")
-            except (DemoStepError, browser_error) as error:
-                message = str(error) if isinstance(error, DemoStepError) else "Browser action did not complete."
-                results.append({"id": step["id"], "outcome": "Failed", "message": message})
+            except (DemoStepError, UploadError, browser_error) as error:
+                message = str(error) if isinstance(error, (DemoStepError, UploadError)) else "Browser action did not complete."
+                result = {"id": step["id"], "outcome": "Failed", "message": message}
+                if isinstance(error, UploadError):
+                    result["upload"] = {"code": error.code, "attached": error.attached, "verified": error.verified}
+                results.append(result)
                 return False, results
-            results.append({"id": step["id"], "outcome": "Skipped" if skipped else "Passed", "message": message})
+            result = {"id": step["id"], "outcome": "Skipped" if skipped else "Passed", "message": message}
+            if action in {"upload_photos", "set_files"}:
+                receipt = values["_photo_receipt"]
+                result["upload"] = {"attached": receipt.count, "verified": receipt.count,
+                                    "elapsed_ms": receipt.elapsed_ms, "media_ids": list(receipt.media_ids)}
+            results.append(result)
     return True, results
 
 

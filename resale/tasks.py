@@ -222,7 +222,8 @@ def run_operation(op_id):
                     raise ProviderError("The browser workflow test could not be authorized.")
                 snapshot = op.payload.get("inventory")
                 values = inventory_values(op.owner_id, snapshot) if snapshot else None
-                passed, steps = run_demo(version, op.payload.get("fixture"), values=values)
+                passed, steps = run_demo(version, op.payload.get("fixture"), values=values,
+                                         upload_scenario=op.payload.get("upload_scenario", "ready"))
                 finish(op, OperationState.VERIFIED if passed else OperationState.FAILED,
                        "Demo dry run passed. No listing was submitted." if passed else "Demo dry run stopped at a failed step.",
                        result=steps)

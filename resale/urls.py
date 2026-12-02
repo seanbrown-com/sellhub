@@ -110,6 +110,8 @@ urlpatterns = [
     path("workflows/<int:pk>/versions/<int:version_id>/", read(workflow_views.workflow), name="workflow_version"),
     path("workflows/versions/<int:pk>/bindings/", mutate(workflow_views.save_workflow_bindings),
          name="save_workflow_bindings"),
+    path("workflows/versions/<int:pk>/upload/", mutate(workflow_views.save_workflow_upload),
+         name="save_workflow_upload"),
     path("workflows/versions/<int:pk>/test/", mutate(workflow_views.start_workflow_test), name="start_workflow_test"),
     path("workflows/runs/<uuid:pk>/", read(workflow_views.workflow_run), name="workflow_run"),
 ]

@@ -28,6 +28,7 @@ from .workflow_schema import (
 )
 from .workflow_sessions import revoke_account, view_expires_at
 from .workflow_viewer import offerup_viewer_allowed, viewer_enabled
+from .workflow_upload import APPROVED_PHOTOS, UPLOAD_CONSTRAINTS, default_upload
 
 
 class WorkflowDocumentForm(forms.Form):
@@ -70,11 +71,49 @@ class BindingForm(forms.Form):
                 )
 
 
+class UploadStepForm(forms.Form):
+    mode = forms.ChoiceField(choices=[("input", "File input"), ("file_chooser", "File chooser button")])
+    batch = forms.ChoiceField(choices=[("multiple", "Attach together"), ("single", "One photo at a time")])
+    max_count = forms.IntegerField(min_value=1, max_value=12, label="Maximum photos")
+    strategy = forms.ChoiceField(choices=[("test_id", "Test ID"), ("label", "Label"), ("role", "Button name")],
+                                 label="Control locator")
+    value = forms.CharField(max_length=100, label="Exact control name")
+    ready = forms.CharField(max_length=100, label="Confirmed photo test ID")
+    busy = forms.CharField(max_length=100, label="Upload in progress test ID")
+    error = forms.CharField(max_length=100, label="Upload error test ID")
+    timeout_ms = forms.IntegerField(min_value=500, max_value=30_000, label="Timeout in milliseconds")
+    stable_ms = forms.IntegerField(min_value=0, max_value=1000, label="Stability window in milliseconds")
+    max_width = forms.IntegerField(min_value=1, max_value=2200)
+    max_height = forms.IntegerField(min_value=1, max_value=2200)
+    max_bytes = forms.IntegerField(min_value=1, max_value=5_242_880)
+    formats = forms.MultipleChoiceField(choices=[("JPEG", "JPEG"), ("PNG", "PNG")],
+                                        widget=forms.CheckboxSelectMultiple)
+
+    @staticmethod
+    def values_for(step):
+        config = default_upload(step["locator"]) if step["action"] == "set_files" else step
+        return {**config, **config["locator"], **config["completion"], **config.get("constraints", UPLOAD_CONSTRAINTS)}
+
+    def as_step(self, step_id):
+        data = self.cleaned_data
+        locator = {key: data[key] for key in ("strategy", "value")}
+        if locator["strategy"] == "role":
+            locator["role"] = "button"
+        return {"id": step_id, "action": "upload_photos", "bind": APPROVED_PHOTOS, "locator": locator,
+                **{key: data[key] for key in ("mode", "batch", "max_count")},
+                "constraints": {key: data[key] for key in UPLOAD_CONSTRAINTS},
+                "completion": {key: data[key] for key in ("ready", "busy", "error", "timeout_ms", "stable_ms")}}
+
+
 class DemoRunForm(forms.Form):
     fixture = forms.ChoiceField(label="Demo item", choices=list(FIXTURES.items()))
 
 
 class WorkflowTestForm(forms.Form):
+    upload_scenario = forms.ChoiceField(choices=[
+        ("", "Successful upload"), ("slow", "Delayed upload"), ("partial", "Partial rejection"),
+        ("rejected", "Rejected upload"), ("unverified", "No confirmation"), ("interrupted", "Network interruption"),
+    ], required=False, label="Photo upload scenario")
     fixture = forms.ChoiceField(label="Demo item", choices=[("", "Choose a demo item"), *FIXTURES.items()], required=False)
     item = forms.ModelChoiceField(queryset=Item.objects.none(), label="Approved inventory item", required=False)
 
@@ -147,8 +186,12 @@ def workflow(request, pk, version_id=None):
     version = get_object_or_404(variants, pk=version_id) if version_id else variants.first()
     active = definition.activations.select_related("test_run").first()
     passed = version.runs.filter(kind=OperationKind.WORKFLOW_TEST, state=OperationState.VERIFIED, owner=request.user)
+    upload_step = next((step for step in version.document["steps"] if step["action"] in {
+        "set_files", "upload_photos",
+    }), None)
     return render(request, "resale/workflow.html", {
         "definition": definition, "versions": variants, "version": version,
+        "upload_form": UploadStepForm(initial=UploadStepForm.values_for(upload_step)) if upload_step else None,
         "binding_form": BindingForm(version.document["steps"], prefix="mapping"),
         "document_form": WorkflowDocumentForm(initial={"content": json.dumps(version.document, indent=2)}),
         "run_form": WorkflowTestForm(request.user), "demo_enabled": settings.BROWSER_WORKFLOW_DEMO_ENABLED,
@@ -208,6 +251,36 @@ def save_workflow_bindings(request, pk):
 @require_POST
 @never_cache
 @transaction.atomic
+def save_workflow_upload(request, pk):
+    version = get_object_or_404(WorkflowVersion, pk=pk, definition__owner=request.user)
+    definition = WorkflowDefinition.objects.select_for_update().get(pk=version.definition_id)
+    form = UploadStepForm(request.POST)
+    document = deepcopy(version.document)
+    index = next((i for i, step in enumerate(document["steps"]) if step["action"] in {
+        "set_files", "upload_photos",
+    }), None)
+    if index is None:
+        raise Http404
+    if form.is_valid():
+        document["steps"][index] = form.as_step(document["steps"][index]["id"])
+        try:
+            validate_document(document)
+        except ValidationError as error:
+            for message in error.messages:
+                messages.error(request, message)
+        else:
+            if workflow_digest(document) != version.digest:
+                save_version(definition, document)
+    else:
+        for errors in form.errors.values():
+            for error in errors:
+                messages.error(request, error)
+    return redirect("workflow", pk=definition.pk)
+
+
+@require_POST
+@never_cache
+@transaction.atomic
 def start_workflow_test(request, pk):
     version = get_object_or_404(WorkflowVersion, pk=pk, definition__owner=request.user)
     if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
@@ -227,6 +300,8 @@ def start_workflow_test(request, pk):
             return redirect("workflow", pk=version.definition_id)
     else:
         payload = {"fixture": form.cleaned_data["fixture"]}
+    if form.cleaned_data["upload_scenario"]:
+        payload["upload_scenario"] = form.cleaned_data["upload_scenario"]
     get_user_model().objects.select_for_update().get(pk=request.user.pk)
     existing = Operation.objects.filter(owner=request.user, kind=OperationKind.WORKFLOW_TEST,
                                         state__in=IN_PROGRESS).first()

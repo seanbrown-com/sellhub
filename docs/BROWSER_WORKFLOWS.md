@@ -14,7 +14,7 @@ SELLHUB_BROWSER_WORKFLOW_DEMO=1 ./dev
 
 On a Mac with a compatible Chrome installation, set `SELLHUB_BROWSER_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'` before running `./dev` to use that browser.
 
-Sign in, save the example workflow, and select either a demo item or a priced, approved inventory item before clicking **Run dry test**. The runner fills the bundled demo form and attaches the selected photos. Inventory runs pin the current facts, ask, floor, photo order, and checksums. If the approved inventory changes before the run, start a new test. The submit and verification steps are skipped during dry runs.
+Sign in, save the example workflow, and select either a demo item or a priced, approved inventory item before clicking **Run dry test**. The runner fills the bundled demo form, sends the selected photos to its multipart fixture, and verifies accepted photo receipts. Expand **Upload photos** to change limits, input mode and positive completion indicators. Use the photo scenario menu to exercise delayed and incomplete uploads. [Photo upload implementation](PHOTO_UPLOAD_IMPLEMENTATION_MAP.md) Inventory runs pin the current facts, ask, floor, photo order, and checksums. If the approved inventory changes before the run, start a new test. The submit and verification steps are skipped during dry runs.
 
 In **Field mappings**, you can limit a step to a category and normalize approved text or price formatting. Alternate category steps can target different controls. Dry runs still compare the final form to the selected item's values and count its attached photos.
 

@@ -91,7 +91,7 @@ def store_photos(item, files, purpose):
     prepared = {}
     for file in files:
         data = normalize_photo(file)
-        prepared[hashlib.sha256(data).hexdigest()] = data
+        prepared[hashlib.sha256(data).hexdigest()] = (data, file)
     existing = set(item.photos.values_list("digest", flat=True))
     prepared = {digest: data for digest, data in prepared.items() if digest not in existing}
     if not prepared:
@@ -101,10 +101,13 @@ def store_photos(item, files, purpose):
     position = (item.photos.order_by("-position").values_list("position", flat=True).first() or 0) + 1
     saved = []
     try:
-        for digest, data in prepared.items():
+        for digest, (data, original) in prepared.items():
             photo = Photo(item=item, digest=digest, position=position, purpose=purpose)
             photo.image.save(f"{uuid.uuid4().hex}.jpg", ContentFile(data), save=False)
             saved.append((photo.image.storage, photo.image.name))
+            original.seek(0)
+            photo.original.save(f"{uuid.uuid4().hex}.original", original, save=False)
+            saved.append((photo.original.storage, photo.original.name))
             photo.save()
             position += 1
     except Exception:
@@ -115,10 +118,11 @@ def store_photos(item, files, purpose):
 
 
 def delete_photo_file(photo):
-    storage, filename = photo.image.storage, photo.image.name
+    files = [(field.storage, field.name) for field in (photo.image, photo.original) if field.name]
 
     def remove_file():
-        with suppress(OSError):
-            storage.delete(filename)
+        for storage, filename in files:
+            with suppress(OSError):
+                storage.delete(filename)
 
     transaction.on_commit(remove_file)

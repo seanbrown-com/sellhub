@@ -606,7 +606,8 @@ def assets(request, item_id, draft_id):
     data = draft.snapshot
     with zipfile.ZipFile(output, "w") as package:
         package.writestr("listing.txt", "\n".join([data["title"], "", data["body"], "", f"Price: USD {data['price']}",
-                                                  f"Category: {data['category']}", f"Delivery: {data['shipping']}"]))
+                                                  f"Category: {data['category']}", f"Delivery: {data['shipping']}",
+                                                  *([f"Local market: {data['local_market']}"] if data.get("local_market") else [])]))
         try:
             files = file_payloads(item, data["photo_ids"], data.get("photo_manifest"))
         except ProviderError as error:

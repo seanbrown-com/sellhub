@@ -1,6 +1,10 @@
 from hashlib import sha256
 from io import BytesIO
 import json
+from pathlib import Path
+
+from django.core.exceptions import SuspiciousFileOperation
+from django.core.files.storage import FileSystemStorage
 
 from PIL import Image
 
@@ -20,9 +24,16 @@ def photo_digest(entries):
 
 def read_photo(photo, digest):
     try:
+        storage = photo.image.storage
+        if isinstance(storage, FileSystemStorage):
+            root = Path(storage.location).resolve()
+            relative = Path(storage.path(photo.image.name)).relative_to(storage.location)
+            path = root / relative
+            if path.resolve(strict=True) != path:
+                raise SuspiciousFileOperation("Unexpected photo symlink")
         with photo.image.open("rb") as handle:
             buffer = handle.read(MAX_PHOTO_BYTES + 1)
-    except OSError:
+    except (OSError, ValueError, SuspiciousFileOperation):
         raise ProviderError("MEDIA_NOT_FOUND · An approved photo could not be read.") from None
     if not buffer or len(buffer) > MAX_PHOTO_BYTES:
         raise ProviderError("PHOTO_TOO_LARGE · An approved photo exceeds the upload limit.")

@@ -158,3 +158,8 @@ git fetch /tmp/sellhub-staging.bundle refs/heads/main
 A failure before migration startup attempts to resume the previous application containers. Once the new deployment starts, a failure pauses the app writers for recovery. Review `docker compose logs migrate web proxy` and the printed backup path. To retry a corrected configuration at the current checkout, run `./deploy/install.sh` without arguments. For a rollback across a migration, restore the pre-upgrade backup into an isolated project and verify it against the saved `REVISION` before switching traffic. If an interrupted maintenance command leaves the lock directory, check the PID in `.sellhub-maintenance-lock/pid` and that no maintenance process is still running before removing the stale lock.
 
 Record the guest checks and the deferred marketplace tests in the [release checklist](RELEASE_CHECKLIST.md).
+
+
+## Browser photo uploads
+
+The [browser photo guide](PHOTO_UPLOAD_IMPLEMENTATION_MAP.md) uses the existing internal Compose browser network and media volume. Keep browser ports private. Original uploads and normalized JPEGs share private media storage. Size backups and guest disk for both, and verify a restore before changing storage backends. On the bundled deployment, no separate upload staging volume or public photo endpoint is needed for the browser fixture.

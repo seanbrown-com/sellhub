@@ -153,6 +153,7 @@ class Photo(models.Model):
 
     item = models.ForeignKey(Item, on_delete=models.CASCADE, related_name="photos")
     image = models.FileField(upload_to="items/%Y/%m")
+    original = models.FileField(upload_to="originals/%Y/%m", blank=True)
     digest = models.CharField(max_length=64)
     position = models.PositiveSmallIntegerField()
     purpose = models.CharField(max_length=12, choices=Purpose, default=Purpose.OTHER)
@@ -411,6 +412,7 @@ class DemoMarketplaceListing(models.Model):
     publish_operation = models.OneToOneField(Operation, on_delete=models.RESTRICT)
     title = models.CharField(max_length=200)
     fields = models.JSONField()
+    photo_receipts = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     ended_at = models.DateTimeField(null=True, blank=True)
 

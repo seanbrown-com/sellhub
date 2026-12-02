@@ -10,6 +10,15 @@
       {% csrf_token %}{{ binding_form.as_p }}
       <div><button>Save as new version</button></div>
     </form>
+    {% if upload_form %}
+    <details><summary>Upload photos</summary>
+      <p>The workflow uses the photos approved for the listing. An error or unconfirmed upload pauses the workflow.</p>
+      <form method="post" action="{% url 'save_workflow_upload' version.pk %}" class="flow">
+        {% csrf_token %}{{ upload_form.as_p }}
+        <div><button>Save upload settings as new version</button></div>
+      </form>
+    </details>
+    {% endif %}
     <details><summary>Inspect workflow steps</summary>
       <ol>{% for step in version.document.steps %}
         <li><strong>{{ step.id }}</strong> · {{ step.action }}{% if step.locator %} · {{ step.locator.strategy }}: {{ step.locator.value }}{% endif %}</li>

@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 
+from django.conf import settings
+
 from .channels import DIRECT, publish_environment
 from .marketplace_config import has_matching_application
-from .models import Channel
+from .models import Channel, SellerEnvironment
 from .providers.base import ProviderError
 from .workflow_capabilities import has_attestation
 
@@ -19,6 +21,7 @@ def owned_inventory_available(connection):
     required = OWNED_SCOPES.get(connection.channel)
     return bool(required and required in connection.scopes.split() and connection.enabled
                 and connection.encrypted_credentials and connection.region == "US"
+                and (connection.environment == SellerEnvironment.SANDBOX or settings.OWNED_INVENTORY_PILOT)
                 and connection.environment == publish_environment(connection.channel, connection.owner_id)
                 and has_matching_application(connection))
 
@@ -48,6 +51,9 @@ def capability_rows(owner_id, connections, browsers):
             ready = "Connected" if connected else "Connect account"
             owned = ("Read available" if connected and owned_inventory_available(row) else "Scope or connection required"
                      ) if channel in OWNED_SCOPES else "Unavailable"
+            if (channel in OWNED_SCOPES and connected and row.environment == SellerEnvironment.PRODUCTION
+                    and not settings.OWNED_INVENTORY_PILOT):
+                owned = "Production pilot disabled"
             yield MarketplaceCapabilities(channel.label, "Official API", row.account if row else "",
                                           row.environment if row else "",
                                           (ready, "Seller dashboard", ready, ready, owned,

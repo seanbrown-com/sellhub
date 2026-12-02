@@ -12,6 +12,8 @@ from .providers.base import ProviderError
 from .workflow_demo import (
     DEMO_URL, DemoStepError, demo_values, find_locator, offline_browser, run_step, viewport_bounds,
 )
+from .workflow_demo_media import DemoMedia
+from .workflow_upload import UploadError
 from .workflow_schema import EXAMPLE_WORKFLOW, FIXTURES, validate_document
 from .workflow_sessions import RECORDING_AGE, demo_identity_matches, storage_for
 
@@ -50,11 +52,15 @@ def recorded_document(events):
 def capture_frame(account, fixture, events, storage_state):
     html = render_to_string("resale/workflow_demo.html")
     values = demo_values(fixture)
+    media = DemoMedia(values["listing.photo_files"])
 
     def handle(route):
         request = route.request
-        if (request.method != "GET" or request.url != DEMO_URL or request.resource_type != "document"
-                or not demo_identity_matches(request.header_value("cookie"), account)):
+        if not demo_identity_matches(request.header_value("cookie"), account):
+            return False
+        if media.serve(route):
+            return True
+        if request.method != "GET" or request.url != DEMO_URL or request.resource_type != "document":
             return False
         route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
         return True
@@ -74,7 +80,7 @@ def capture_frame(account, fixture, events, storage_state):
                     raise DemoStepError(f"The demo control for {RECORDABLE[key]} could not be located.")
                 controls.append({"key": key, "label": RECORDABLE[key], **bounds})
             return {"preview": b64encode(page.screenshot(type="png")).decode(), "controls": controls}
-        except DemoStepError as error:
+        except (DemoStepError, UploadError) as error:
             raise ProviderError(str(error)) from None
         except browser_error:
             raise ProviderError("The demo recording could not load. Reconnect the account or reopen the recorder.") from None

@@ -15,4 +15,7 @@ The Settings support screen resolves capabilities against the signed-in owner's 
 | Poshmark | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
 | Craigslist | Assisted, owner-selected local market | Review local market and category, post on site, register regional HTTPS listing, owner confirms removal. | Unavailable. | On marketplace. |
 
-Credentialed acceptance for new seller inventory reads is open. The preview is requested by the owner and stores a timestamped read-only result for up to 100 listings. Missing entries carry no sale or end semantics. The scope checked is `read_listings` on Reverb and `listings_r` on Etsy. Replies require an independently supported and authorized connector and remain unavailable.
+Credentialed acceptance for new seller inventory reads is open. The preview is requested by the owner and stores a timestamped read-only result for up to 100 listings. Missing entries carry no sale or end semantics. Production reads require explicit pilot enablement through `SELLHUB_OWNED_INVENTORY_PILOT=1`. The scope checked is `read_listings` on Reverb and `listings_r` on Etsy. Replies require an independently supported and authorized connector and remain unavailable.
+
+
+Browser photo support uses the [approved manifest and completion adapter](../PHOTO_UPLOAD_IMPLEMENTATION_MAP.md). Verified upload receipts are available on the bundled fixture. OfferUp photo selection remains assisted until its actual receipt and remote photo details can be verified.

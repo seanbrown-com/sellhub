@@ -4,6 +4,8 @@ import re
 
 from django.core.exceptions import ValidationError
 
+from .workflow_upload import default_upload, validate_upload
+
 
 DEMO_ORIGIN = "https://marketplace-demo.invalid"
 DEMO_PATH = "/sell/new"
@@ -23,7 +25,8 @@ LOCATOR_KEYS = {
 }
 STEP_KEYS = {
     "navigate": {"path"}, "fill": {"locator", "bind"}, "select_option": {"locator", "bind"},
-    "set_files": {"locator", "bind"}, "assert_value": {"locator", "bind"},
+    "set_files": {"locator", "bind"},
+    "upload_photos": {"locator", "bind", "mode", "batch", "max_count", "completion"}, "assert_value": {"locator", "bind"},
     "assert_visible": {"locator"}, "click": {"locator", "safety_class"}, "verify": {"method"},
 }
 
@@ -56,8 +59,12 @@ def validate_document(document):
         optional = {"category"} if action in BINDINGS else set()
         if action == "fill":
             optional.add("transform")
+        if action == "upload_photos":
+            optional.add("constraints")
         if not required <= step.keys() or step.keys() - required - optional:
             raise ValidationError(f"{label} has unsupported fields.")
+        if action == "upload_photos":
+            validate_upload(step, label)
         if "category" in step and (not isinstance(step["category"], str) or step["category"] not in CATEGORIES):
             raise ValidationError(f"{label} has an unsupported category condition.")
         if "locator" in step:
@@ -79,6 +86,8 @@ def validate_document(document):
     if (steps[0]["action"] != "navigate" or steps[-2].get("safety_class") != "final_submit"
             or steps[-1]["action"] != "verify"):
         raise ValidationError("Include navigation, final submit, and a separate verification step.")
+    if sum(step["action"] in {"set_files", "upload_photos"} for step in steps) > 1:
+        raise ValidationError("Use one approved photo upload step per demo form.")
     return document
 
 
@@ -113,8 +122,7 @@ EXAMPLE_WORKFLOW = {
          "bind": "listing.category_code"},
         {"id": "condition", "action": "select_option", "locator": {"strategy": "label", "value": "Condition"},
          "bind": "listing.condition_code"},
-        {"id": "photos", "action": "set_files", "locator": {"strategy": "test_id", "value": "photos"},
-         "bind": "listing.photo_files"},
+        {"id": "photos", **default_upload({"strategy": "test_id", "value": "photos"})},
         {"id": "check_price", "action": "assert_value", "locator": {"strategy": "label", "value": "Price"},
          "bind": "listing.price_usd"},
         {"id": "publish", "action": "click", "locator": {"strategy": "role", "role": "button", "value": "Publish"},

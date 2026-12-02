@@ -37,11 +37,62 @@
     <option value="new">New</option>
     <option value="other">Other condition</option>
   </select></div>
-  <label>Photos <input type="file" name="photos" data-testid="photos" accept="image/png,image/jpeg" multiple required></label>
+  <div><label for="demo-photos">Photos</label>
+    <input id="demo-photos" type="file" data-testid="photos" accept="image/png,image/jpeg" multiple>
+    <input type="file" data-testid="hidden-photos" multiple hidden>
+    <input type="file" data-testid="single-photos" hidden>
+    <button id="demo-add" type="button">Add photos</button>
+    <button id="demo-add-one" type="button">Add one photo</button>
+    <input type="hidden" name="photo_receipts">
+    <span id="demo-upload-progress"></span>
+  </div>
   <div class="actions">
     <button type="button" data-demo-draft-action="preview" onclick="this.nextElementSibling.hidden = false">Preview</button>
     <p hidden data-testid="preview">Review demo listing</p>
     <button type="submit">Publish</button>
   </div>
 </form>
+<script>
+const photoState = document.querySelector('#demo-upload-progress');
+const receiptField = document.querySelector('[name=photo_receipts]');
+const photoIds = [];
+document.querySelector('#demo-add').onclick = () => document.querySelector('[data-testid=hidden-photos]').click();
+document.querySelector('#demo-add-one').onclick = () => document.querySelector('[data-testid=single-photos]').click();
+function progress(kind, text) {
+  const row = document.createElement('span');
+  row.dataset.testid = 'photo-upload-' + kind;
+  row.textContent = text + ' ';
+  photoState.append(row);
+  return row;
+}
+for (const input of document.querySelectorAll('input[type=file]')) {
+  input.addEventListener('change', async () => {
+    if (!input.files.length) return;
+    const data = new FormData();
+    for (const file of input.files) {
+      data.append('photo', file);
+      progress('preview', 'Photo selected');
+    }
+    const pending = progress('busy', 'Uploading');
+    try {
+      if ("{{ upload_scenario|escapejs }}" === "slow") {
+        await new Promise(resolve => setTimeout(resolve, 450));
+      }
+      const response = await fetch('/sell/photos', {method: 'POST', body: data});
+      const result = await response.json();
+      if (result.withhold) return;
+      for (const id of result.ids || []) {
+        photoIds.push(id);
+        progress('ready', 'Photo received').dataset.mediaId = id;
+      }
+      receiptField.value = photoIds.join(',');
+      if (!response.ok || result.error) progress('error', 'Photo rejected');
+    } catch {
+      progress('error', 'Upload unavailable').dataset.uploadError = 'network';
+    } finally {
+      pending.remove();
+    }
+  });
+}
+</script>
 </html>

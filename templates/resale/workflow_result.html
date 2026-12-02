@@ -7,7 +7,8 @@
   {% if op.payload.inventory %}<p>Approved inventory · {{ op.payload.inventory.fields.title }}</p>{% endif %}
   {% if op.payload.result %}
   <ol class="flow">
-    {% for step in op.payload.result %}<li><strong>{{ step.id }}</strong> · {{ step.outcome }} · {{ step.message }}</li>{% endfor %}
+    {% for step in op.payload.result %}<li><strong>{{ step.id }}</strong> · {{ step.outcome }} · {{ step.message }}
+      {% if step.upload %}<small>{{ step.upload.attached }} attached · {{ step.upload.verified }} verified</small>{% endif %}</li>{% endfor %}
   </ol>
   {% endif %}
   {% if can_activate %}
