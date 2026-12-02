@@ -313,6 +313,19 @@ class BrowserWorkflowAccount(models.Model):
         return self.label
 
 
+class BrowserPermissionAttestation(models.Model):
+    account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.CASCADE, related_name="permission_attestations")
+    action = models.CharField(max_length=12, choices=[("publish", "Publish"), ("end", "End listings"), ("inbox", "Read inbox")])
+    granted = models.BooleanField()
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    expires_on = models.DateField(null=True, blank=True)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-pk"]
+        indexes = [models.Index(fields=["account", "action", "-id"])]
+
+
 class WorkflowVersion(models.Model):
     definition = models.ForeignKey(WorkflowDefinition, on_delete=models.CASCADE, related_name="versions")
     revision = models.PositiveIntegerField()

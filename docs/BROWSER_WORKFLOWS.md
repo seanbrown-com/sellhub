@@ -61,6 +61,12 @@ Browser runs are available in opted-in local development and Docker Compose depl
 
 The next phases add a live interactive viewer for permitted seller sign-in and extend recording to authorized sites and actions. Inbox sync has a separate read-only rollout with its own site/account permission, scheduling, and deduplication. Existing API adapters and assisted workflows remain available through their current screens.
 
+### OfferUp pilot
+
+Register the intended OfferUp seller under **Browser accounts**. Open **OfferUp publishing permission** and record the account holder's attestation. Enter an expiration date if the grant specifies one. The permission history keeps grants and withdrawals. An attestation records the account holder's statement, and **Pilot pending** identifies that the browser adapter has yet to be verified.
+
+The first pilot covers publishing. OfferUp documents a desktop posting dialog with photos, a title, price, category, condition, and location. The live form needs to be observed before recording its selectors or activating automatic publishing. Use the assisted workflow while the adapter is pending. [OfferUp desktop posting instructions](https://help.offerup.com/hc/en-us/articles/360031987592-Post-an-item-to-sell)
+
 ## Verification
 
 Migrations `0008_browser_workflow_dry_runs` through `0011_demo_workflow_recording` add versioned drafts, browser accounts, demo listings, encrypted browser sessions, and recordings. The PostgreSQL and Chrome suite passed 63 tests. A mobile-width Chrome walkthrough captured the demo form, saved a draft, and replayed it with another fixture. A disposable Docker Desktop Compose stack with production settings verified recording and replay through Celery, along with demo publication, ending, and revocation. It also verified that the browser container could not reach PostgreSQL and that the web health check passed after the browser worker stopped. Verification on the Proxmox guest is pending.

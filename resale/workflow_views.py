@@ -213,8 +213,7 @@ def start_workflow_test(request, pk):
 def browser_accounts(request):
     accounts = BrowserWorkflowAccount.objects.filter(owner=request.user).select_related("browser_session")
     return render(request, "resale/browser_accounts.html", {
-        "accounts": [(account, capabilities(account)[0], "connect" in capabilities(account)[1])
-                     for account in accounts.order_by("marketplace", "label")],
+        "accounts": [(account, *capabilities(account)) for account in accounts.order_by("marketplace", "label")],
         "account_form": BrowserAccountForm(),
         "demo_listings": DemoMarketplaceListing.objects.filter(account__owner=request.user).select_related(
             "account__browser_session",

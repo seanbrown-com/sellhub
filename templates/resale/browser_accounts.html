@@ -14,11 +14,14 @@
   </section>
   <section class="panel">
     <h2>Registered accounts</h2>
-    {% for account, status, can_connect in accounts %}
+    {% for account, status, allowed_actions in accounts %}
     <article class="listing">
       <strong>{{ account.label }}</strong> · {{ account.get_marketplace_display }}
       <p>{{ status }}</p>
-      {% if can_connect %}
+      {% if account.marketplace == "offerup" and not account.revoked_at %}
+      <p><a href="{% url 'offerup_permission' account.pk %}">OfferUp publishing permission</a></p>
+      {% endif %}
+      {% if "connect" in allowed_actions %}
       {% if account.browser_session.expires_at > now %}
       <p>Demo session verified · Expires {{ account.browser_session.expires_at|date:"M j, Y H:i" }}</p>
       <form method="post" action="{% url 'start_recording' account.pk %}" class="flow">
