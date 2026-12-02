@@ -26,6 +26,7 @@
     <section class="panel">
       <h2>Dry run</h2>
       {% if demo_enabled %}
+      <p>Choose a demo item or use approved inventory and its photos in the bundled marketplace.</p>
       <form method="post" action="{% url 'start_workflow_test' version.pk %}" class="flow">
         {% csrf_token %}{{ run_form.as_p }}
         <div><button class="primary">Run dry test</button></div>

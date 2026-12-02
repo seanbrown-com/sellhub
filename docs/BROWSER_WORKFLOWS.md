@@ -14,7 +14,7 @@ SELLHUB_BROWSER_WORKFLOW_DEMO=1 ./dev
 
 On a Mac with a compatible Chrome installation, set `SELLHUB_BROWSER_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'` before running `./dev` to use that browser.
 
-Sign in, save the example workflow, choose a demo item, and click **Run dry test**. The runner fills the bundled demo form in a fresh Chromium context, attaches a synthetic PNG and checks the entered values. The run page shows each step and updates as the result is saved. The submit and verification steps are skipped.
+Sign in, save the example workflow, and select either a demo item or a priced, approved inventory item before clicking **Run dry test**. The runner fills the bundled demo form and attaches the selected photos. Inventory runs pin the current facts, ask, floor, photo order, and checksums. If the approved inventory changes before the run, start a new test. The submit and verification steps are skipped during dry runs.
 
 To revise a locator, use **Import a revised workflow** and test the new version. Use Playwright Codegen on approved test pages to gather locator candidates, then translate the selected steps into the example JSON structure. [Playwright Codegen documentation](https://playwright.dev/python/docs/codegen)
 

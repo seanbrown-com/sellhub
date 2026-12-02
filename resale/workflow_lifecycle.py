@@ -9,6 +9,7 @@ from .operations import assert_lease, finish, locked
 from .providers.base import ProviderError
 from .workflow_capabilities import require_capability
 from .workflow_demo import DEMO_ITEMS, demo_sign_in, run_demo, submit_demo_end
+from .workflow_inventory import check_snapshot, inventory_values
 from .workflow_sessions import save_session, storage_for, view_expires_at
 
 
@@ -50,6 +51,8 @@ def connect_demo(op):
 
 @transaction.atomic
 def write_demo_result(op, action, *, fields=None, listing_id=None):
+    if action == "publish" and (inventory := op.payload.get("inventory")):
+        check_snapshot(op.owner_id, inventory, lock=True)
     _, current = locked(op.pk)
     assert_lease(current, op)
     account = BrowserWorkflowAccount.objects.select_for_update().get(pk=current.browser_account_id)
@@ -71,11 +74,12 @@ def publish_demo(op):
     state = storage_for(op.browser_account, op.owner_id, "publish")
     version = op.workflow_version
     fixture = op.payload.get("fixture")
-    if not version or version.definition.owner_id != op.owner_id or fixture not in DEMO_ITEMS:
+    snapshot = op.payload.get("inventory")
+    if not version or version.definition.owner_id != op.owner_id or (not snapshot and fixture not in DEMO_ITEMS):
         raise ProviderError("The demo submission could not be authorized.")
-    if not Operation.objects.filter(pk=op.payload.get("test"), owner_id=op.owner_id, workflow_version=version,
-                                    kind=OperationKind.WORKFLOW_TEST, state=OperationState.VERIFIED,
-                                    payload__fixture=fixture).exists():
+    test = Operation.objects.filter(pk=op.payload.get("test"), owner_id=op.owner_id, workflow_version=version,
+                                    kind=OperationKind.WORKFLOW_TEST, state=OperationState.VERIFIED).first()
+    if not test or test.payload.get("inventory") != snapshot or test.payload.get("fixture") != fixture:
         raise ProviderError("Pass the demo dry run for this item and version before submitting.")
     # Previously queued demo jobs predate activation. New jobs pin the approval that was active at submission.
     if "activation" in op.payload and not WorkflowActivation.objects.filter(
@@ -84,11 +88,13 @@ def publish_demo(op):
         test_run__state=OperationState.VERIFIED,
     ).exists():
         raise ProviderError("The pinned workflow approval could not be verified.")
-    fields = DEMO_ITEMS[fixture]
+    fields = snapshot["fields"] if snapshot else DEMO_ITEMS[fixture]
     owned_listing = DemoMarketplaceListing.objects.filter(account=op.browser_account, publish_operation=op)
     results = []
     if not owned_listing.exists():
-        passed, results = run_demo(version, fixture, submit=True, account=op.browser_account, storage_state=state)
+        values = inventory_values(op.owner_id, snapshot) if snapshot else None
+        passed, results = run_demo(version, fixture, values=values, submit=True,
+                                   account=op.browser_account, storage_state=state)
         if not passed:
             return finish(op, OperationState.FAILED, "Demo publication stopped at a failed step.", result=results)
         write_demo_result(op, "publish", fields=fields)

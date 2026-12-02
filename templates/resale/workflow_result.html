@@ -4,6 +4,7 @@
   <p role="status">Waiting for the browser test. <a href="{% url 'workflow_run' op.pk %}">Refresh status</a></p>
   {% endif %}
   {% if op.message %}<p role="status">{{ op.message }}</p>{% endif %}
+  {% if op.payload.inventory %}<p>Approved inventory · {{ op.payload.inventory.fields.title }}</p>{% endif %}
   {% if op.payload.result %}
   <ol class="flow">
     {% for step in op.payload.result %}<li><strong>{{ step.id }}</strong> · {{ step.outcome }} · {{ step.message }}</li>{% endfor %}

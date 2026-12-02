@@ -14,11 +14,13 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Operation, OperationKind, OperationState
+from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Item, Operation, OperationKind, OperationState
 from .models import WorkflowActivation, WorkflowDefinition, WorkflowVersion
 from .operations import IN_PROGRESS, enqueue
+from .providers.base import ProviderError
 from .tasks import notify_worker
 from .workflow_capabilities import capabilities
+from .workflow_inventory import inventory_snapshot
 from .workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, FIXTURES, MAX_DOCUMENT, validate_document, workflow_digest
 from .workflow_sessions import revoke_account, view_expires_at
 
@@ -53,6 +55,22 @@ class BindingForm(forms.Form):
 
 class DemoRunForm(forms.Form):
     fixture = forms.ChoiceField(label="Demo item", choices=list(FIXTURES.items()))
+
+
+class WorkflowTestForm(forms.Form):
+    fixture = forms.ChoiceField(label="Demo item", choices=[("", "Choose a demo item"), *FIXTURES.items()], required=False)
+    item = forms.ModelChoiceField(queryset=Item.objects.none(), label="Approved inventory item", required=False)
+
+    def __init__(self, owner, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["item"].queryset = Item.objects.filter(owner=owner, approved_at__isnull=False, ask__isnull=False,
+                                                         floor__isnull=False).exclude(status__in=Item.FROZEN)
+
+    def clean(self):
+        values = super().clean()
+        if bool(values.get("fixture")) == bool(values.get("item")):
+            raise forms.ValidationError("Choose one demo item or one approved inventory item.")
+        return values
 
 
 class BrowserAccountForm(forms.Form):
@@ -116,7 +134,7 @@ def workflow(request, pk, version_id=None):
         "definition": definition, "versions": variants, "version": version,
         "binding_form": BindingForm(version.document["steps"], prefix="mapping"),
         "document_form": WorkflowDocumentForm(initial={"content": json.dumps(version.document, indent=2)}),
-        "run_form": DemoRunForm(), "demo_enabled": settings.BROWSER_WORKFLOW_DEMO_ENABLED,
+        "run_form": WorkflowTestForm(request.user), "demo_enabled": settings.BROWSER_WORKFLOW_DEMO_ENABLED,
         "runs": version.runs.filter(owner=request.user).order_by("-created_at")[:20],
         "active_version_id": active.test_run.workflow_version_id if active else None,
         "passed_test": passed.order_by("-created_at").first(),
@@ -163,17 +181,30 @@ def save_workflow_bindings(request, pk):
 @transaction.atomic
 def start_workflow_test(request, pk):
     version = get_object_or_404(WorkflowVersion, pk=pk, definition__owner=request.user)
-    form = DemoRunForm(request.POST)
-    if not settings.BROWSER_WORKFLOW_DEMO_ENABLED or not form.is_valid():
-        messages.error(request, "Enable local workflow testing and choose a demo item.")
+    if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
+        messages.error(request, "Enable workflow testing before starting a browser run.")
         return redirect("workflow", pk=version.definition_id)
+    form = WorkflowTestForm(request.user, request.POST)
+    if not form.is_valid():
+        messages.error(request, "Choose one demo item or one approved inventory item.")
+        return redirect("workflow", pk=version.definition_id)
+    item = form.cleaned_data["item"]
+    if item:
+        item = get_object_or_404(Item.objects.select_for_update(), pk=item.pk, owner=request.user)
+        try:
+            payload = {"inventory": inventory_snapshot(item)}
+        except ProviderError as error:
+            messages.error(request, str(error))
+            return redirect("workflow", pk=version.definition_id)
+    else:
+        payload = {"fixture": form.cleaned_data["fixture"]}
     get_user_model().objects.select_for_update().get(pk=request.user.pk)
     existing = Operation.objects.filter(owner=request.user, kind=OperationKind.WORKFLOW_TEST,
                                         state__in=IN_PROGRESS).first()
     if existing:
         return redirect("workflow_run", pk=existing.pk)
     op = enqueue(request.user, OperationKind.WORKFLOW_TEST, f"workflow-test:{uuid.uuid4()}",
-                 workflow_version=version, payload={"fixture": form.cleaned_data["fixture"]})
+                 workflow_version=version, payload=payload)
     notify_worker()
     return redirect("workflow_run", pk=op.pk)
 
@@ -295,9 +326,10 @@ def start_demo_publish(request, pk):
         messages.error(request, "Choose an eligible demo account and approve the submission.")
         return redirect("workflow_run", pk=test.pk)
     account = form.cleaned_data["account"]
+    source = {key: test.payload[key] for key in ("fixture", "inventory") if key in test.payload}
     op = enqueue(request.user, OperationKind.DEMO_PUBLISH, f"workflow-demo-publish:{account.pk}:{test.pk}",
                  workflow_version=test.workflow_version, browser_account=account,
-                 payload={"test": str(test.pk), "fixture": test.payload["fixture"], "activation": active.pk})
+                 payload={"test": str(test.pk), "activation": active.pk, **source})
     notify_worker()
     return redirect("workflow_run", pk=op.pk)
 

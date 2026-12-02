@@ -29,6 +29,7 @@ from .providers.reverb import Reverb
 from .recognition import identify
 from .workflow_demo import run_demo
 from .workflow_lifecycle import connect_demo, end_demo, publish_demo
+from .workflow_inventory import inventory_values
 from .workflow_recording import record_demo
 from .models import ListingState as LS
 
@@ -212,7 +213,9 @@ def run_operation(op_id):
                 version = op.workflow_version
                 if not version or version.definition.owner_id != op.owner_id or op.item_id:
                     raise ProviderError("The browser workflow test could not be authorized.")
-                passed, steps = run_demo(version, op.payload.get("fixture"))
+                snapshot = op.payload.get("inventory")
+                values = inventory_values(op.owner_id, snapshot) if snapshot else None
+                passed, steps = run_demo(version, op.payload.get("fixture"), values=values)
                 finish(op, OperationState.VERIFIED if passed else OperationState.FAILED,
                        "Demo dry run passed. No listing was submitted." if passed else "Demo dry run stopped at a failed step.",
                        result=steps)

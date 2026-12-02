@@ -16,6 +16,7 @@ from resale.workflow_demo import offline_browser
 from resale.tasks import run_operation
 from resale.workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, validate_document, workflow_digest
 from resale.workflow_sessions import save_session, storage_for
+from tests.test_workflow import priced, reviewed
 
 
 @pytest.fixture(autouse=True)
@@ -296,6 +297,54 @@ def test_browser_storage_is_account_bound_and_expiring(owner_client, owner, djan
     owner_client.force_login(django_user_model.objects.create_user("separate-demo-owner"))
     assert owner_client.get(preview).status_code == 404
     assert owner_client.post(approve).status_code == 404
+
+
+@pytest.mark.django_db
+def test_browser_uses_approved_inventory_and_rejects_stale_price(
+    owner_client, owner, priced, settings, monkeypatch, django_user_model,
+):
+    pytest.importorskip("playwright.sync_api")
+    settings.BROWSER_WORKFLOW_DEMO_ENABLED = True
+    monkeypatch.setattr("resale.workflow_views.notify_worker", lambda: None)
+    other = django_user_model.objects.create_user("second-inventory-owner")
+    account = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="demo_market", label="Demo seller")
+    connect_demo_account(owner_client, account)
+    owner_client.post(reverse("import_workflow"), {"name": "Inventory workflow", "content": json.dumps(EXAMPLE_WORKFLOW)})
+    version = WorkflowVersion.objects.get()
+    endpoint = reverse("start_workflow_test", args=[version.pk])
+    owner_client.post(endpoint, {"fixture": "gpu", "item": str(priced.pk)})
+    assert not version.runs.exists()
+    outsider = Client()
+    outsider.force_login(other)
+    assert outsider.post(endpoint, {"item": str(priced.pk)}).status_code == 404
+
+    owner_client.post(endpoint, {"item": str(priced.pk)})
+    test = version.runs.get()
+    snapshot = test.payload["inventory"]
+    assert snapshot["fields"]["title"] == priced.title and snapshot["fields"]["price_usd"] == "150.00"
+    photo = priced.photos.get()
+    assert snapshot["photos"] == [{"id": photo.pk, "digest": photo.digest}]
+    run_operation.apply(args=[str(test.pk)], throw=True)
+    test.refresh_from_db()
+    assert test.state == "verified", test.payload
+    assert not DemoMarketplaceListing.objects.exists()
+    owner_client.post(reverse("activate_workflow", args=[test.pk]))
+    owner_client.post(reverse("start_demo_publish", args=[test.pk]), {"account": account.pk, "approved": "on"})
+    submit = Operation.objects.get(kind="demo_publish")
+    run_operation.apply(args=[str(submit.pk)], throw=True)
+    submit.refresh_from_db()
+    assert submit.state == "verified", (submit.message, submit.payload.get("result"))
+    assert DemoMarketplaceListing.objects.get().fields == snapshot["fields"]
+    assert not Listing.objects.exists()
+
+    owner_client.post(endpoint, {"item": str(priced.pk)})
+    stale = version.runs.filter(kind="workflow_test").latest("created_at")
+    owner_client.post(reverse("price", args=[priced.pk]), {
+        "ask": "160", "floor": "100", "revision": priced.revision, "strategy": "manual",
+    })
+    run_operation.apply(args=[str(stale.pk)], throw=True)
+    stale.refresh_from_db()
+    assert stale.state == "failed" and "approved inventory changed" in stale.message
 
 
 @pytest.mark.django_db

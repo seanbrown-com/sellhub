@@ -1,4 +1,5 @@
 import os
+import re
 from contextlib import contextmanager
 from io import BytesIO
 from urllib.parse import parse_qs
@@ -39,7 +40,7 @@ def demo_values(fixture):
     values = {f"listing.{key}": value for key, value in DEMO_ITEMS[fixture].items()}
     with BytesIO() as image:
         Image.new("RGB", (240, 160), "#0b7061").save(image, "PNG")
-        values["listing.photo_files"] = {"name": "demo-photo.png", "mimeType": "image/png", "buffer": image.getvalue()}
+        values["listing.photo_files"] = [{"name": "demo-photo.png", "mimeType": "image/png", "buffer": image.getvalue()}]
     return values
 
 
@@ -80,7 +81,7 @@ def run_step(page, step, values, *, submit):
         if locator.get_attribute("type") != "file":
             raise DemoStepError("The locator must identify a file input.")
         locator.set_input_files(values[step["bind"]])
-        return "Attached the synthetic PNG."
+        return "Attached the selected photos."
     if action == "click" and step["safety_class"] == "final_submit":
         if locator.get_attribute("type") != "submit":
             raise DemoStepError("The final locator must identify the demo submit button.")
@@ -89,8 +90,8 @@ def run_step(page, step, values, *, submit):
             if page.locator(f'[name="{field}"]').input_value() != values[f"listing.{binding}"]:
                 raise DemoStepError(f"The demo {field} did not match the selected fixture.")
         photos = page.get_by_test_id("photos").evaluate("(input) => input.files.length")
-        if photos != 1:
-            raise DemoStepError("The demo form needs its fixture image.")
+        if photos != len(values["listing.photo_files"]):
+            raise DemoStepError("The demo form does not contain the expected photos.")
         if submit:
             locator.click()
             return "Submitted fixture data to the demo marketplace."
@@ -162,18 +163,20 @@ def offline_browser(handler, *, storage_state=None):
 
 
 @sensitive_variables("storage_state")
-def run_demo(version, fixture, *, submit=False, account=None, storage_state=None):
+def run_demo(version, fixture=None, *, values=None, submit=False, account=None, storage_state=None):
     try:
         document = validate_document(version.document)
     except ValidationError:
         raise ProviderError("The saved browser workflow no longer validates.") from None
-    if version.digest != workflow_digest(document) or fixture not in DEMO_ITEMS:
-        raise ProviderError("The workflow version or demo fixture could not be verified.")
+    if version.digest != workflow_digest(document) or (values is None and fixture not in DEMO_ITEMS):
+        raise ProviderError("The workflow version or demo input could not be verified.")
 
     html = render_to_string("resale/workflow_demo.html")
-    values = demo_values(fixture)
-    posted_values = {field: [values[f"listing.{binding}"]] for field, binding in DEMO_FIELDS.items()}
-    posted_values["photos"] = [values["listing.photo_files"]["name"]]
+    if values is None:
+        values = demo_values(fixture)
+    posted_values = {field: [re.sub(r"\r\n|\r|\n", "\r\n", values[f"listing.{binding}"])]
+                     for field, binding in DEMO_FIELDS.items()}
+    posted_values["photos"] = [photo["name"] for photo in values["listing.photo_files"]]
     posted = False
 
     def handle(route):
@@ -185,7 +188,7 @@ def run_demo(version, fixture, *, submit=False, account=None, storage_state=None
             route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
             return True
         if (submit and not posted and request.method == "POST" and request.url == PUBLISH_URL
-                and parse_qs(request.post_data or "", max_num_fields=12) == posted_values):
+                and parse_qs(request.post_data or "", max_num_fields=len(DEMO_FIELDS) + 8) == posted_values):
             posted = True
             route.fulfill(status=200, content_type="text/html", body="<h1>Demo submission received</h1>")
             return True
