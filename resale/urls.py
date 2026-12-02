@@ -76,6 +76,7 @@ urlpatterns = [
     path("workflows/browser/<uuid:pk>/preview/", read(workflow_views.demo_browser_preview), name="demo_browser_preview"),
     path("workflows/browser/<uuid:pk>/approve/", mutate(workflow_views.approve_demo_browser), name="approve_demo_browser"),
     path("workflows/runs/<uuid:pk>/publish/", mutate(workflow_views.start_demo_publish), name="start_demo_publish"),
+    path("workflows/runs/<uuid:pk>/activate/", mutate(workflow_views.activate_workflow), name="activate_workflow"),
     path("workflows/demo-listings/<uuid:pk>/end/", mutate(workflow_views.start_demo_end), name="start_demo_end"),
     path("workflows/import/", mutate(workflow_views.import_workflow), name="import_workflow"),
     path("workflows/<int:pk>/", read(workflow_views.workflow), name="workflow"),

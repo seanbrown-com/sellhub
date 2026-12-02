@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from resale.models import (
     BrowserWorkflowAccount, BrowserWorkflowSession, DemoMarketplaceListing, Listing, Operation,
-    WorkflowRecording, WorkflowVersion,
+    WorkflowActivation, WorkflowRecording, WorkflowVersion,
 )
 from resale.providers.base import ProviderError
 from resale.workflow_demo import offline_browser
@@ -176,10 +176,15 @@ def test_verified_demo_publication_and_ending(owner_client, owner, django_user_m
     assert storage_for(account, owner.pk, "publish")["cookies"][0]["name"] == "sellhub_demo_seller"
     test = finished_demo_test(owner_client)
     publish = reverse("start_demo_publish", args=[test.pk])
+    inactive = owner_client.post(publish, {"account": account.pk, "approved": "on"}, follow=True)
+    assert b"Activate this tested workflow version before publishing." in inactive.content
+    assert not Operation.objects.filter(kind="demo_publish").exists()
+    owner_client.post(reverse("activate_workflow", args=[test.pk]))
     assert owner_client.post(publish, {"account": account.pk}).url == reverse("workflow_run", args=[test.pk])
     submitted = owner_client.post(publish, {"account": account.pk, "approved": "on"})
     assert owner_client.post(publish, {"account": account.pk, "approved": "on"}).url == submitted.url
     op = Operation.objects.get(kind="demo_publish")
+    assert op.payload["activation"] == WorkflowActivation.objects.get().pk
     run_operation.apply(args=[str(op.pk)], throw=True)
     op.refresh_from_db()
     assert op.state == "verified", (op.message, op.payload)
@@ -219,6 +224,7 @@ def test_live_account_and_revoked_demo_are_blocked(owner_client, owner, settings
     owner_client.post(reverse("start_workflow_test", args=[version.pk]), {"fixture": "gpu"})
     test = Operation.objects.get()
     Operation.objects.filter(pk=test.pk).update(state="verified")
+    owner_client.post(reverse("activate_workflow", args=[test.pk]))
     live = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="facebook", label="Seller")
     assert b"Permission review required" in owner_client.get(reverse("browser_accounts")).content
     publish = reverse("start_demo_publish", args=[test.pk])
@@ -234,6 +240,37 @@ def test_live_account_and_revoked_demo_are_blocked(owner_client, owner, settings
     op.refresh_from_db()
     assert op.state == "failed" and not DemoMarketplaceListing.objects.exists()
     assert not BrowserWorkflowSession.objects.filter(account=demo).exists()
+
+
+@pytest.mark.django_db
+def test_workflow_activation_requires_passing_test_and_supports_rollback(
+    owner_client, owner, django_user_model, settings, monkeypatch,
+):
+    settings.BROWSER_WORKFLOW_DEMO_ENABLED = True
+    monkeypatch.setattr("resale.workflow_views.notify_worker", lambda: None)
+    owner_client.post(reverse("import_workflow"), {"name": "Example", "content": json.dumps(EXAMPLE_WORKFLOW)})
+    first = WorkflowVersion.objects.get()
+    endpoints = []
+    for version in [first, first]:
+        if endpoints:
+            revise = reverse("import_workflow_version", args=[first.definition_id])
+            owner_client.post(revise, {"content": json.dumps(EXAMPLE_WORKFLOW)})
+            version = first.definition.versions.first()
+        owner_client.post(reverse("start_workflow_test", args=[version.pk]), {"fixture": "gpu"})
+        test = version.runs.get()
+        path = reverse("activate_workflow", args=[test.pk])
+        assert owner_client.post(path).status_code == 404
+        Operation.objects.filter(pk=test.pk).update(state="verified")
+        assert owner_client.post(path).status_code == 302
+        assert owner_client.post(path).status_code == 302
+        endpoints.append(path)
+    assert list(first.definition.activations.values_list("test_run__workflow_version__revision", flat=True)) == [2, 1]
+    outsider = Client()
+    outsider.force_login(django_user_model.objects.create_user("other-activator"))
+    assert outsider.post(endpoints[0]).status_code == 404
+    assert owner_client.post(endpoints[0]).status_code == 302
+    assert list(first.definition.activations.values_list("test_run__workflow_version__revision", flat=True)) == [1, 2, 1]
+    assert all(activation.test_run.owner == owner for activation in first.definition.activations.all())
 
 
 @pytest.mark.django_db

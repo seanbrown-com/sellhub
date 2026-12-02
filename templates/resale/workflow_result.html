@@ -9,7 +9,11 @@
     {% for step in op.payload.result %}<li><strong>{{ step.id }}</strong> · {{ step.outcome }} · {{ step.message }}</li>{% endfor %}
   </ol>
   {% endif %}
-  {% if publish_form %}
+  {% if can_activate %}
+  <form method="post" action="{% url 'activate_workflow' op.pk %}">
+    {% csrf_token %}<button>Activate tested version</button>
+  </form>
+  {% elif publish_form %}
   <p><a href="{% url 'browser_accounts' %}">Manage browser accounts</a></p>
   {% if publish_form.fields.account.queryset.exists %}
   <form method="post" action="{% url 'start_demo_publish' op.pk %}" class="flow">

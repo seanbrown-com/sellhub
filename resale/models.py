@@ -367,6 +367,15 @@ class Operation(models.Model):
         indexes = [models.Index(fields=["state", "next_at"]), models.Index(fields=["state", "lease_until"])]
 
 
+class WorkflowActivation(models.Model):
+    definition = models.ForeignKey(WorkflowDefinition, on_delete=models.CASCADE, related_name="activations")
+    test_run = models.ForeignKey(Operation, on_delete=models.RESTRICT, related_name="workflow_activations")
+    activated_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-pk"]
+
+
 class DemoMarketplaceListing(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     account = models.ForeignKey(BrowserWorkflowAccount, on_delete=models.CASCADE, related_name="demo_listings")

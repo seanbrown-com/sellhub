@@ -4,7 +4,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
-from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Operation, OperationKind, OperationState
+from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Operation, OperationKind, OperationState, WorkflowActivation
 from .operations import assert_lease, finish, locked
 from .providers.base import ProviderError
 from .workflow_capabilities import require_capability
@@ -77,6 +77,13 @@ def publish_demo(op):
                                     kind=OperationKind.WORKFLOW_TEST, state=OperationState.VERIFIED,
                                     payload__fixture=fixture).exists():
         raise ProviderError("Pass the demo dry run for this item and version before submitting.")
+    # Previously queued demo jobs predate activation. New jobs pin the approval that was active at submission.
+    if "activation" in op.payload and not WorkflowActivation.objects.filter(
+        pk=op.payload["activation"], definition=version.definition, test_run__workflow_version=version,
+        test_run__owner_id=op.owner_id, test_run__kind=OperationKind.WORKFLOW_TEST,
+        test_run__state=OperationState.VERIFIED,
+    ).exists():
+        raise ProviderError("The pinned workflow approval could not be verified.")
     fields = DEMO_ITEMS[fixture]
     owned_listing = DemoMarketplaceListing.objects.filter(account=op.browser_account, publish_operation=op)
     results = []

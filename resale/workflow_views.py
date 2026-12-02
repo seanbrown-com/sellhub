@@ -15,7 +15,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Operation, OperationKind, OperationState
-from .models import WorkflowDefinition, WorkflowVersion
+from .models import WorkflowActivation, WorkflowDefinition, WorkflowVersion
 from .operations import IN_PROGRESS, enqueue
 from .tasks import notify_worker
 from .workflow_capabilities import capabilities
@@ -110,12 +110,17 @@ def workflow(request, pk, version_id=None):
     definition = get_object_or_404(WorkflowDefinition, pk=pk, owner=request.user)
     variants = definition.versions.all()
     version = get_object_or_404(variants, pk=version_id) if version_id else variants.first()
+    active = definition.activations.select_related("test_run").first()
+    passed = version.runs.filter(kind=OperationKind.WORKFLOW_TEST, state=OperationState.VERIFIED, owner=request.user)
     return render(request, "resale/workflow.html", {
         "definition": definition, "versions": variants, "version": version,
         "binding_form": BindingForm(version.document["steps"], prefix="mapping"),
         "document_form": WorkflowDocumentForm(initial={"content": json.dumps(version.document, indent=2)}),
         "run_form": DemoRunForm(), "demo_enabled": settings.BROWSER_WORKFLOW_DEMO_ENABLED,
         "runs": version.runs.filter(owner=request.user).order_by("-created_at")[:20],
+        "active_version_id": active.test_run.workflow_version_id if active else None,
+        "passed_test": passed.order_by("-created_at").first(),
+        "was_active": definition.activations.filter(test_run__workflow_version=version).exists(),
     })
 
 
@@ -280,6 +285,11 @@ def approve_demo_browser(request, pk):
 def start_demo_publish(request, pk):
     test = get_object_or_404(Operation, pk=pk, owner=request.user, kind=OperationKind.WORKFLOW_TEST,
                             state=OperationState.VERIFIED, workflow_version__definition__owner=request.user)
+    definition = WorkflowDefinition.objects.select_for_update().get(pk=test.workflow_version.definition_id)
+    active = definition.activations.select_related("test_run").first()
+    if not active or active.test_run.workflow_version_id != test.workflow_version_id:
+        messages.error(request, "Activate this tested workflow version before publishing.")
+        return redirect("workflow_run", pk=test.pk)
     form = DemoPublishForm(request.user, request.POST)
     if not form.is_valid():
         messages.error(request, "Choose an eligible demo account and approve the submission.")
@@ -287,9 +297,25 @@ def start_demo_publish(request, pk):
     account = form.cleaned_data["account"]
     op = enqueue(request.user, OperationKind.DEMO_PUBLISH, f"workflow-demo-publish:{account.pk}:{test.pk}",
                  workflow_version=test.workflow_version, browser_account=account,
-                 payload={"test": str(test.pk), "fixture": test.payload["fixture"]})
+                 payload={"test": str(test.pk), "fixture": test.payload["fixture"], "activation": active.pk})
     notify_worker()
     return redirect("workflow_run", pk=op.pk)
+
+
+@require_POST
+@never_cache
+@transaction.atomic
+def activate_workflow(request, pk):
+    test = get_object_or_404(Operation, pk=pk, owner=request.user, kind=OperationKind.WORKFLOW_TEST,
+                            state=OperationState.VERIFIED, workflow_version__definition__owner=request.user)
+    if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
+        raise Http404
+    definition = WorkflowDefinition.objects.select_for_update().get(pk=test.workflow_version.definition_id)
+    previous = definition.activations.select_related("test_run").first()
+    if not previous or previous.test_run.workflow_version_id != test.workflow_version_id:
+        WorkflowActivation.objects.create(definition=definition, test_run=test)
+    messages.success(request, f"Workflow version {test.workflow_version.revision} is active.")
+    return redirect("workflow_run", pk=test.pk)
 
 
 @require_POST
@@ -318,10 +344,12 @@ def workflow_run(request, pk):
                            kind__in=[OperationKind.WORKFLOW_TEST, OperationKind.DEMO_PUBLISH, OperationKind.DEMO_END],
                            workflow_version__definition__owner=request.user)
     template = "resale/workflow_result.html" if request.headers.get("HX-Request") == "true" else "resale/workflow_run.html"
+    passed_test = (op.kind == OperationKind.WORKFLOW_TEST and op.state == OperationState.VERIFIED
+                   and settings.BROWSER_WORKFLOW_DEMO_ENABLED)
+    active = op.workflow_version.definition.activations.select_related("test_run").first() if passed_test else None
+    can_publish = active and active.test_run.workflow_version_id == op.workflow_version_id
     return render(request, template, {
         "op": op, "working": op.state in IN_PROGRESS,
-        "publish_form": DemoPublishForm(request.user) if (
-            op.kind == OperationKind.WORKFLOW_TEST and op.state == OperationState.VERIFIED
-            and settings.BROWSER_WORKFLOW_DEMO_ENABLED
-        ) else None,
+        "publish_form": DemoPublishForm(request.user) if can_publish else None,
+        "can_activate": passed_test and not can_publish,
     })

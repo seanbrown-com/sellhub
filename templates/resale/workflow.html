@@ -39,8 +39,15 @@
       <h2>Versions</h2>
       {% for variant in versions %}
       <p><a href="{% url 'workflow_version' definition.pk variant.pk %}" {% if variant.pk == version.pk %}aria-current="page"{% endif %}>Version {{ variant.revision }}</a>
-        <small class="muted">{{ variant.digest|slice:":12" }}</small></p>
+        <small class="muted">{{ variant.digest|slice:":12" }}</small>
+        {% if variant.pk == active_version_id %}<span class="pill">Active</span>{% endif %}</p>
       {% endfor %}
+      {% if demo_enabled and passed_test and version.pk != active_version_id %}
+      <form method="post" action="{% url 'activate_workflow' passed_test.pk %}">
+        {% csrf_token %}
+        <button>{% if was_active %}Roll back to version {{ version.revision }}{% else %}Activate version {{ version.revision }}{% endif %}</button>
+      </form>
+      {% endif %}
     </section>
   </div>
 </div>
