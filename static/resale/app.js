@@ -190,6 +190,9 @@ if (browserControl) {
     fullSize.setAttribute("aria-pressed", String(enabled));
   });
   browserControl.querySelector("[data-viewer-back]").addEventListener("click", () => send({ action: "back" }));
+  browserControl.querySelectorAll("[data-viewer-tab]").forEach((button) => {
+    button.addEventListener("click", () => send({ action: "tab", name: button.dataset.viewerTab }));
+  });
   browserControl.querySelectorAll("[data-viewer-scroll]").forEach((button) => {
     button.addEventListener("click", () => send({ action: "scroll", delta: Number(button.dataset.viewerScroll) }));
   });

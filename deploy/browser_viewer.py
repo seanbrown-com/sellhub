@@ -10,7 +10,7 @@ from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-from playwright.async_api import async_playwright
+from playwright.async_api import Error as PlaywrightError, async_playwright
 
 from .offerup_inbox import extract_inbox
 from .offerup_page import (
@@ -44,6 +44,8 @@ class Viewer:
     def __init__(self, context, page, cookie, profile):
         self.context = context
         self.page = page
+        self.main_tab = page
+        self.new_tab = None
         self.cookie = cookie
         self.profile = profile
         self.verified = False
@@ -51,10 +53,34 @@ class Viewer:
         self.resume_after = 0
         self.started = self.touched = time.monotonic()
         self.lock = asyncio.Lock()
+        if profile:
+            context.on("page", self.remember_tab)
 
     def expired(self):
         now = time.monotonic()
         return now - self.touched >= IDLE_SECONDS or now - self.started >= LIFETIME_SECONDS
+
+    async def remember_tab(self, page):
+        async with self.lock:
+            previous = self.new_tab
+            if previous is self.page and not previous.is_closed():
+                await page.close()
+            elif not page.is_closed():
+                self.new_tab = page
+                if previous and not previous.is_closed():
+                    await previous.close()
+
+    async def select_tab(self, name):
+        if not self.profile or name not in ("main", "new"):
+            raise ViewerError("Choose the main tab or the new OfferUp tab.")
+        target = self.main_tab if name == "main" else self.new_tab
+        if not target or target.is_closed():
+            raise ViewerError("That tab isn't open. Open the link in OfferUp first.")
+        try:
+            await target.wait_for_url(offerup_url, wait_until="domcontentloaded", timeout=5_000)
+        except PlaywrightError:
+            raise ViewerError("That tab didn't load an OfferUp page.") from None
+        self.page = target
 
     async def handle(self, route):
         request = route.request
@@ -85,6 +111,8 @@ class Viewer:
             if self.expired():
                 raise ViewerError("This browser session expired.")
             self.touched = time.monotonic()
+            if self.page.is_closed() and action != "tab":
+                raise ViewerError("This tab was closed. Choose another OfferUp tab or restart the browser.")
             if action in {"click", "pick"}:
                 x, y = data.get("x"), data.get("y")
                 viewport = self.page.viewport_size
@@ -108,7 +136,7 @@ class Viewer:
                 await self.page.keyboard.insert_text(value)
             elif action == "verify":
                 if self.profile:
-                    label = self.page.get_by_role("link", name="View Public Profile", exact=True)
+                    label = self.page.get_by_role("link", name=re.compile(r"^View Public Profile$", re.IGNORECASE))
                     current = urlsplit(self.page.url)
                     if (not offerup_url(self.page.url) or current.hostname not in {"offerup.com", "www.offerup.com"}
                             or current.path not in {"", "/"} or await label.count() != 1 or not await label.is_visible()
@@ -123,6 +151,8 @@ class Viewer:
                 return {"storage": await self.context.storage_state()}
             elif action == "back":
                 await self.page.go_back(wait_until="domcontentloaded", timeout=8_000)
+            elif action == "tab":
+                await self.select_tab(data.get("name"))
             elif action == "scroll":
                 amount = data.get("delta")
                 if type(amount) is not int or amount not in (-400, 400):

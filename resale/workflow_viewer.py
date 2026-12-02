@@ -150,7 +150,7 @@ def viewer_control(request, pk):
         if len(request.body) > 2048:
             raise ValueError
         data = json.loads(request.body)
-        if not isinstance(data, dict) or data.get("action") not in ("click", "key", "text", "back", "scroll", "pick"):
+        if not isinstance(data, dict) or data.get("action") not in ("click", "key", "text", "back", "scroll", "pick", "tab"):
             raise ValueError
     except (ValueError, RecursionError):
         return JsonResponse({"error": "Invalid browser control."}, status=400)

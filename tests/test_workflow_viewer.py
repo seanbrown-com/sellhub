@@ -113,6 +113,9 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
     monkeypatch.setenv("OFFERUP_VIEWER_PROXY", "http://test-egress.invalid:3002")
 
     async def serve_profile(viewer, route):
+        if route.request.url == profile:
+            await route.fulfill(content_type="text/html", body="<h1>Seller profile</h1>")
+            return
         if route.request.url != "https://offerup.com/":
             await route.abort()
             return
@@ -123,7 +126,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
           </style>
           <header>
             <button onclick="document.querySelector('a').hidden = false">Profile menu</button>
-            <a href="/p/123" hidden>View Public Profile</a>
+            <a href="/p/123" target="_blank" rel="noopener" hidden>View public profile</a>
           </header>
         """)
 
@@ -143,6 +146,17 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                     assert screenshot.size == (1440, 900)
                 with pytest.raises(ViewerError, match="within the browser"):
                     await viewer.command("click", {"x": 1440, "y": 16})
+
+                link = await viewer.page.get_by_role("link", name="View public profile", exact=True).bounding_box()
+                async with viewer.context.expect_page(timeout=5_000) as opened:
+                    await viewer.command("click", {"x": int(link["x"]) + 1, "y": int(link["y"]) + 1})
+                new_tab = await opened.value
+                await new_tab.wait_for_load_state("domcontentloaded")
+                await viewer.command("tab", {"name": "new"})
+                assert viewer.page == new_tab and viewer.page.url == profile
+                with pytest.raises(ViewerError, match="View Public Profile"):
+                    await viewer.command("verify", {})
+                await viewer.command("tab", {"name": "main"})
                 assert (await viewer.command("verify", {}))["identity"] == profile
             finally:
                 await service.request("test-seller", "close", {})

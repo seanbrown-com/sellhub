@@ -6,11 +6,15 @@
 <section class="panel flow">
   {% if active %}
   {% if offerup %}
-  <p>Sign in with your OfferUp email and complete any prompts yourself. Open the account menu so <strong>View Public Profile</strong> is visible before verifying.</p>
+  <p>Sign in with your OfferUp email and complete any prompts yourself. To verify, leave the account menu open with <strong>View Public Profile</strong> visible on the main tab.</p>
   {% else %}<p>Click the seller field in the browser, send <code>demo-seller</code>, then click Sign in.</p>{% endif %}
   <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}">
     <div class="inline">
-      {% if offerup %}<button type="button" data-viewer-full-size aria-controls="seller-preview" aria-pressed="false">Full size</button>{% endif %}
+      {% if offerup %}
+      <button type="button" data-viewer-tab="main">Main tab</button>
+      <button type="button" data-viewer-tab="new">New tab</button>
+      <button type="button" data-viewer-full-size aria-controls="seller-preview" aria-pressed="false">Full size</button>
+      {% endif %}
       <button type="button" data-viewer-back>Back</button>
       {% if can_pick %}<button type="button" data-viewer-pick aria-pressed="false">Pick form label</button>{% endif %}
       <button type="button" data-viewer-scroll="-400">Scroll up</button>
