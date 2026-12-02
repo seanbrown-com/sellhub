@@ -7,6 +7,7 @@ from django import forms
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -21,7 +22,10 @@ from .providers.base import ProviderError
 from .tasks import notify_worker
 from .workflow_capabilities import capabilities
 from .workflow_inventory import inventory_snapshot
-from .workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, FIXTURES, MAX_DOCUMENT, validate_document, workflow_digest
+from .workflow_schema import (
+    BINDINGS, CATEGORIES, EXAMPLE_WORKFLOW, FIXTURES, MAX_DOCUMENT, TRANSFORMS,
+    validate_document, workflow_digest,
+)
 from .workflow_sessions import revoke_account, view_expires_at
 from .workflow_viewer import offerup_viewer_allowed, viewer_enabled
 
@@ -46,11 +50,23 @@ class BindingForm(forms.Form):
     def __init__(self, steps, *args, **kwargs):
         super().__init__(*args, **kwargs)
         for step in steps:
-            if step["action"] in BINDINGS:
-                self.fields[step["id"]] = forms.ChoiceField(
-                    label=f'{step["id"]} · {step["locator"]["value"]}', initial=step["bind"],
-                    choices=[(field, field.removeprefix("listing.").replace("_", " ").capitalize())
-                             for field in BINDINGS[step["action"]]],
+            action = step["action"]
+            if action not in BINDINGS:
+                continue
+            step_id = step["id"]
+            self.fields[step_id] = forms.ChoiceField(
+                label=f'{step_id} · {step["locator"]["value"]}', initial=step["bind"],
+                choices=[(field, field.removeprefix("listing.").replace("_", " ").capitalize())
+                         for field in BINDINGS[action]],
+            )
+            self.fields[f"category-{step_id}"] = forms.ChoiceField(
+                label=f"{step_id} · Item category", required=False, initial=step.get("category"),
+                choices=[("", "All categories"), *CATEGORIES.items()],
+            )
+            if action == "fill":
+                self.fields[f"transform-{step_id}"] = forms.ChoiceField(
+                    label=f"{step_id} · Transform", required=False, initial=step.get("transform"),
+                    choices=[("", "Use approved value"), *TRANSFORMS.items()],
                 )
 
 
@@ -167,11 +183,23 @@ def save_workflow_bindings(request, pk):
     if form.is_valid():
         document = deepcopy(version.document)
         for step in document["steps"]:
-            if step["id"] in form.cleaned_data:
-                step["bind"] = form.cleaned_data[step["id"]]
-        validate_document(document)
-        if workflow_digest(document) != version.digest:
-            save_version(definition, document)
+            step_id = step["id"]
+            if step_id not in form.cleaned_data:
+                continue
+            step["bind"] = form.cleaned_data[step_id]
+            for option in ("category", "transform"):
+                if value := form.cleaned_data.get(f"{option}-{step_id}"):
+                    step[option] = value
+                else:
+                    step.pop(option, None)
+        try:
+            validate_document(document)
+        except ValidationError as error:
+            for message in error.messages:
+                messages.error(request, message)
+        else:
+            if workflow_digest(document) != version.digest:
+                save_version(definition, document)
     else:
         messages.error(request, "Choose a supported binding for each step.")
     return redirect("workflow", pk=definition.pk)

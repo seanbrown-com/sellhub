@@ -6,7 +6,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from deploy.offerup_page import OfferUpPageError, prepare_listing, verify_listing
+from deploy.offerup_page import OfferUpPageError, pick_form_label, prepare_listing, verify_listing
 from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Listing, ListingDraft
 from resale.workflow_sessions import save_session
 from tests.test_workflow import priced, reviewed
@@ -30,16 +30,20 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             """
             item = """<h1>Approved title</h1><p aria-label="Listing price">$125.00</p><a href="/p/123">Seller</a>"""
             posts = []
+            status = 200
 
             async def route(handler):
                 if handler.request.method != "GET":
                     posts.append(handler.request.url)
                     await handler.abort()
                 else:
-                    await handler.fulfill(content_type="text/html", body=item if handler.request.url == ITEM_URL else form)
+                    await handler.fulfill(status=status, content_type="text/html",
+                                          body=item if handler.request.url == ITEM_URL else form)
 
             await context.route("**/*", route)
             await page.goto("https://offerup.com/")
+            box = await page.get_by_label("Title", exact=True).bounding_box()
+            assert await pick_form_label(page, box["x"] + 3, box["y"] + 3) == "Title"
             await prepare_listing(page, {"title": "Approved title", "description": "Approved copy", "price": "125.00"},
                                   {"title": "Title", "description": "Description", "price": "Price", "photos": "Photos"},
                                   [{"name": "sample.jpg", "buffer": "AQID"}])
@@ -51,6 +55,10 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                 await verify_listing(page, "https://offerup.com/p/456", "Approved title", "125", "Seller", "Listing price")
             with pytest.raises(OfferUpPageError, match="price"):
                 await verify_listing(page, PROFILE, "Approved title", "100", "Seller", "Listing price")
+            for status, code in [(429, "site_rate_limit"), (401, "auth_expired"), (403, "account_challenge")]:
+                with pytest.raises(OfferUpPageError) as raised:
+                    await verify_listing(page, PROFILE, "Approved title", "125", "Seller", "Listing price")
+                assert raised.value.code == code
             await browser.close()
 
     asyncio.run(test())

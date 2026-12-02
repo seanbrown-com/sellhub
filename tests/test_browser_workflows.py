@@ -12,7 +12,7 @@ from resale.models import (
     WorkflowActivation, WorkflowRecording, WorkflowVersion,
 )
 from resale.providers.base import ProviderError
-from resale.workflow_demo import offline_browser
+from resale.workflow_demo import mapped_values, offline_browser
 from resale.tasks import run_operation
 from resale.workflow_schema import BINDINGS, EXAMPLE_WORKFLOW, validate_document, workflow_digest
 from resale.workflow_sessions import save_session, storage_for
@@ -38,6 +38,9 @@ def test_isolated_browser_requires_worker_endpoint(settings):
     (1, "action", "evaluate"),
     (1, "bind", "marketplace.password"),
     (2, "id", "title"),
+    (1, "transform", "usd"),
+    (1, "category", ["gear"]),
+    (-2, "category", "gear"),
     (-2, "safety_class", "draft_write"),
 ])
 def test_schema_rejects_unsafe_or_invalid_steps(step_index, field, value):
@@ -59,6 +62,8 @@ def test_import_rejects_other_origins_and_creates_immutable_mapping_versions(own
     mapping = {f'mapping-{step["id"]}': step["bind"]
                for step in first.document["steps"] if step["action"] in BINDINGS}
     mapping["mapping-title"] = "listing.description"
+    mapping["mapping-transform-title"] = "trim"
+    mapping["mapping-category-title"] = "gear"
     action = reverse("save_workflow_bindings", args=[first.pk])
     assert owner_client.post(action, mapping).status_code == 302
     first.refresh_from_db()
@@ -67,6 +72,13 @@ def test_import_rejects_other_origins_and_creates_immutable_mapping_versions(own
     assert first.digest == workflow_digest(first.document)
     assert second.revision == 2 and second.document["steps"][1]["bind"] == "listing.description"
     assert second.digest != first.digest
+    assert second.document["steps"][1]["category"] == "gear"
+    bound = {"listing.category_code": "gear", "listing.title": "Padded  title",
+             "listing.description": "  Description\n", "listing.price_usd": "90"}
+    assert mapped_values(second.document, bound)["listing.description"] == "Description"
+    assert mapped_values(second.document, {**bound, "listing.category_code": "clothing"})[
+        "listing.description"
+    ] == bound["listing.description"]
 
 
 @pytest.mark.django_db

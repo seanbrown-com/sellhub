@@ -1,6 +1,7 @@
 import os
 import re
 from contextlib import contextmanager
+from decimal import Decimal
 from io import BytesIO
 from urllib.parse import parse_qs
 
@@ -42,6 +43,30 @@ def demo_values(fixture):
         Image.new("RGB", (240, 160), "#0b7061").save(image, "PNG")
         values["listing.photo_files"] = [{"name": "demo-photo.png", "mimeType": "image/png", "buffer": image.getvalue()}]
     return values
+
+
+def applies_to_category(step, values):
+    return "category" not in step or step["category"] == values["listing.category_code"]
+
+
+def mapped_values(document, values):
+    mapped = dict(values)
+    for step in document["steps"]:
+        if not applies_to_category(step, values) or step["action"] != "fill":
+            continue
+        binding = step["bind"]
+        raw = values[binding]
+        transform = step.get("transform")
+        if transform == "trim":
+            mapped[binding] = raw.strip()
+        elif transform == "single_spaces":
+            mapped[binding] = " ".join(raw.split())
+        elif transform == "usd":
+            number = Decimal(raw)
+            if number != number.quantize(Decimal("0.01")):
+                raise ProviderError("The price transform cannot round the approved ask.")
+            mapped[binding] = format(number, ".2f")
+    return mapped
 
 
 def find_locator(page, rule):
@@ -174,6 +199,7 @@ def run_demo(version, fixture=None, *, values=None, submit=False, account=None, 
     html = render_to_string("resale/workflow_demo.html")
     if values is None:
         values = demo_values(fixture)
+    values = mapped_values(document, values)
     posted_values = {field: [re.sub(r"\r\n|\r|\n", "\r\n", values[f"listing.{binding}"])]
                      for field, binding in DEMO_FIELDS.items()}
     posted_values["photos"] = [photo["name"] for photo in values["listing.photo_files"]]
@@ -197,6 +223,9 @@ def run_demo(version, fixture=None, *, values=None, submit=False, account=None, 
     results = []
     with offline_browser(handle, storage_state=storage_state) as (page, blocked, browser_error):
         for step in document["steps"]:
+            if not applies_to_category(step, values):
+                results.append({"id": step["id"], "outcome": "Skipped", "message": "Category condition did not match."})
+                continue
             action = step["action"]
             skipped = action == "verify" or (not submit and step.get("safety_class") == "final_submit")
             try:

@@ -139,6 +139,7 @@ def verify_offerup_draft(request, pk):
         return redirect("detail", item_id=item.pk)
     except (ProviderError, ViewerError) as error:
         messages.error(request, str(error))
+        messages.warning(request, "Publication is unverified. Check your OfferUp listings before posting again.")
     except IntegrityError:
         messages.error(request, "OfferUp listing already registered.")
     return redirect("offerup_draft", pk=pk)

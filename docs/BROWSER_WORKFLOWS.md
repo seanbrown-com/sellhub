@@ -16,6 +16,8 @@ On a Mac with a compatible Chrome installation, set `SELLHUB_BROWSER_PATH='/Appl
 
 Sign in, save the example workflow, and select either a demo item or a priced, approved inventory item before clicking **Run dry test**. The runner fills the bundled demo form and attaches the selected photos. Inventory runs pin the current facts, ask, floor, photo order, and checksums. If the approved inventory changes before the run, start a new test. The submit and verification steps are skipped during dry runs.
 
+In **Field mappings**, you can limit a step to a category and normalize approved text or price formatting. Alternate category steps can target different controls. Dry runs still compare the final form to the selected item's values and count its attached photos.
+
 To revise a locator, use **Import a revised workflow** and test the new version. Use Playwright Codegen on approved test pages to gather locator candidates, then translate the selected steps into the example JSON structure. [Playwright Codegen documentation](https://playwright.dev/python/docs/codegen)
 
 ## Record a workflow in Sell Hub
@@ -76,6 +78,8 @@ For a price change, approve the new ask in inventory, edit the existing OfferUp 
 Append `deploy/compose.viewer.yaml:deploy/compose.offerup.yaml` to the existing browser-enabled `COMPOSE_FILE` on the deployed checkout. Set `SELLHUB_BROWSER_VIEWER_KEY` to a private value generated with `openssl rand -hex 32`, then rebuild the Compose stack. The viewer and OfferUp egress relay use private networks and publish no ports.
 
 On an attested OfferUp account, open **Interactive OfferUp browser** and enter its public profile URL. Use the controls to sign in by email, complete any prompts yourself, and open the signed-in menu so **View Public Profile** is visible. **Verify and save session** checks that link against the expected profile before encrypting the state. The relay accepts public HTTPS destinations on OfferUp's domain. External identity-provider sign-in is outside this viewer's current scope. [OfferUp desktop sign-in](https://help.offerup.com/hc/en-us/articles/360032336011-Log-in-and-out-of-your-account), [OfferUp public profile](https://help.offerup.com/hc/en-us/articles/360031993732-Your-public-profile)
+
+In the OfferUp posting form, **Pick form label** shows the selected input's label for the draft preparer. The picker collects no input values. When OfferUp requests login or shows a challenge, return to the viewer. Rate-limited checks wait before you can use that viewer again. After an uncertain post, first check your OfferUp listings and use the readback form.
 
 The private viewer uses short-lived browser contexts. Clicks and keystrokes travel through authenticated Sell Hub endpoints, and the text field is cleared after sending. The viewer does not store screenshots, typed text, or credentials. Credentialed OfferUp verification is pending.
 

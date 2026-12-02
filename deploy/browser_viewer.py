@@ -12,7 +12,9 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.async_api import async_playwright
 
-from .offerup_page import OfferUpPageError, listing_identity, prepare_listing, verify_listing, verify_status
+from .offerup_page import (
+    OfferUpPageError, listing_identity, pick_form_label, prepare_listing, verify_listing, verify_status,
+)
 from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
 
 VIEWPORT = {"width": 800, "height": 480}
@@ -44,6 +46,7 @@ class Viewer:
         self.profile = profile
         self.verified = False
         self.read_only = False
+        self.resume_after = 0
         self.started = self.touched = time.monotonic()
         self.lock = asyncio.Lock()
 
@@ -80,11 +83,15 @@ class Viewer:
             if self.expired():
                 raise ViewerError("This browser session expired.")
             self.touched = time.monotonic()
-            if action == "click":
+            if action in {"click", "pick"}:
                 x, y = data.get("x"), data.get("y")
                 if (type(x) is not int or type(y) is not int
                         or not 0 <= x < VIEWPORT["width"] or not 0 <= y < VIEWPORT["height"]):
                     raise ViewerError("Choose a point within the browser.")
+                if action == "pick":
+                    if not self.profile or not self.verified:
+                        raise ViewerError("Verify the OfferUp session and open the posting form first.")
+                    return {"label": await pick_form_label(self.page, x, y)}
                 await self.page.mouse.click(x, y)
             elif action == "key":
                 key = data.get("key")
@@ -130,6 +137,8 @@ class Viewer:
             elif action in {"readback", "status", "showlisting"}:
                 if not self.profile or not self.verified:
                     raise ViewerError("Verify the OfferUp session before reading a listing.")
+                if time.monotonic() < self.resume_after:
+                    raise OfferUpPageError("Wait at least one minute after an OfferUp rate limit.", "site_rate_limit")
                 self.read_only = True
                 try:
                     if action == "showlisting":
@@ -143,6 +152,12 @@ class Viewer:
                         return await verify_status(self.page, self.profile, **data)
                     return await verify_listing(self.page, self.profile, data["title"], data["price"],
                                                 data["seller_label"], data["price_label"])
+                except OfferUpPageError as error:
+                    if error.code == "site_rate_limit":
+                        self.resume_after = time.monotonic() + 60
+                    elif error.code in {"auth_expired", "account_challenge"}:
+                        self.verified = False
+                    raise
                 finally:
                     self.read_only = False
             elif action != "frame":
@@ -245,7 +260,9 @@ def make_handler(service, loop, secret):
             future = asyncio.run_coroutine_threadsafe(service.request(*match.groups(), data), loop)
             try:
                 result = future.result(timeout=26 if match[2] in ("prepare", "readback", "status") else 14)
-            except (ViewerError, OfferUpPageError) as error:
+            except OfferUpPageError as error:
+                self.reply(409, {"error": str(error), "code": error.code})
+            except ViewerError as error:
                 self.reply(409, {"error": str(error)})
             except Exception:
                 future.cancel()

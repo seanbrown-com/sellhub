@@ -10,6 +10,11 @@ DEMO_PATH = "/sell/new"
 MAX_DOCUMENT = 24_000
 FIXTURES = {"cymbal": "Cymbal", "gpu": "Graphics card", "clothing": "Clothing"}
 TEXT_BINDINGS = ("listing.title", "listing.description", "listing.price_usd")
+CATEGORIES = {"gear": "Music gear", "electronics": "Electronics", "clothing": "Clothing", "other": "Other"}
+TRANSFORMS = {"trim": "Trim surrounding whitespace", "single_spaces": "Collapse title whitespace",
+              "usd": "Format price to two decimal places"}
+BINDING_TRANSFORMS = {"listing.title": ("trim", "single_spaces"), "listing.description": ("trim",),
+                      "listing.price_usd": ("usd",)}
 CHOICE_BINDINGS = ("listing.category_code", "listing.condition_code")
 BINDINGS = {"fill": TEXT_BINDINGS, "assert_value": TEXT_BINDINGS + CHOICE_BINDINGS,
             "select_option": CHOICE_BINDINGS, "set_files": ("listing.photo_files",)}
@@ -45,12 +50,22 @@ def validate_document(document):
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", step_id) or step_id in seen:
             raise ValidationError(f"{label} needs a unique lowercase step ID.")
         seen.add(step_id)
-        if not isinstance(action, str) or action not in STEP_KEYS or set(step) != STEP_KEYS[action] | {"id", "action"}:
-            raise ValidationError(f"{label} has an unsupported action or fields.")
+        if not isinstance(action, str) or action not in STEP_KEYS:
+            raise ValidationError(f"{label} has an unsupported action.")
+        required = STEP_KEYS[action] | {"id", "action"}
+        optional = {"category"} if action in BINDINGS else set()
+        if action == "fill":
+            optional.add("transform")
+        if not required <= step.keys() or step.keys() - required - optional:
+            raise ValidationError(f"{label} has unsupported fields.")
+        if "category" in step and (not isinstance(step["category"], str) or step["category"] not in CATEGORIES):
+            raise ValidationError(f"{label} has an unsupported category condition.")
         if "locator" in step:
             validate_locator(step["locator"], label)
         if action in BINDINGS and step["bind"] not in BINDINGS[action]:
             raise ValidationError(f"{label} has an unsupported listing field binding.")
+        if "transform" in step and step["transform"] not in BINDING_TRANSFORMS.get(step["bind"], ()):
+            raise ValidationError(f"{label} has an unsupported transform for this binding.")
         if action == "navigate" and (index != 0 or step["path"] != DEMO_PATH):
             raise ValidationError("The first step must open the built-in demo form.")
         if action == "click":

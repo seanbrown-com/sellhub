@@ -8,7 +8,7 @@ from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Operation, O
 from .operations import assert_lease, finish, locked
 from .providers.base import ProviderError
 from .workflow_capabilities import require_capability
-from .workflow_demo import DEMO_ITEMS, demo_sign_in, run_demo, submit_demo_end
+from .workflow_demo import DEMO_ITEMS, demo_sign_in, mapped_values, run_demo, submit_demo_end
 from .workflow_inventory import check_snapshot, inventory_values
 from .workflow_sessions import save_session, storage_for, view_expires_at
 
@@ -88,7 +88,9 @@ def publish_demo(op):
         test_run__state=OperationState.VERIFIED,
     ).exists():
         raise ProviderError("The pinned workflow approval could not be verified.")
-    fields = snapshot["fields"] if snapshot else DEMO_ITEMS[fixture]
+    approved = snapshot["fields"] if snapshot else DEMO_ITEMS[fixture]
+    mapped = mapped_values(version.document, {f"listing.{name}": value for name, value in approved.items()})
+    fields = {name: mapped[f"listing.{name}"] for name in approved}
     owned_listing = DemoMarketplaceListing.objects.filter(account=op.browser_account, publish_operation=op)
     results = []
     if not owned_listing.exists():

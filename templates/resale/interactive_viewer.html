@@ -12,6 +12,7 @@
     <img class="browser-preview" src="{% url 'viewer_frame' account.pk %}" alt="Seller browser" tabindex="0" data-browser-image>
     <div class="inline">
       <button type="button" data-viewer-back>Back</button>
+      {% if can_pick %}<button type="button" data-viewer-pick aria-pressed="false">Pick form label</button>{% endif %}
       <button type="button" data-viewer-scroll="-400">Scroll up</button>
       <button type="button" data-viewer-scroll="400">Scroll down</button>
     </div>

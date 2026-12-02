@@ -20,7 +20,9 @@ from .workflow_sessions import DEMO_COOKIE, demo_cookie, demo_identity_matches, 
 
 
 class ViewerError(Exception):
-    pass
+    def __init__(self, message, *, code=""):
+        super().__init__(message)
+        self.code = code
 
 
 def viewer_enabled():
@@ -64,7 +66,8 @@ def viewer_request(key, action, data=None):
     if not isinstance(result, dict):
         raise ViewerError("The private browser viewer returned an invalid response.")
     if response.status_code != 200:
-        raise ViewerError(result.get("error") or "The private browser viewer rejected that request.")
+        raise ViewerError(result.get("error") or "The private browser viewer rejected that request.",
+                          code=result.get("code", ""))
     return result
 
 
@@ -74,6 +77,7 @@ def interactive_viewer(request, pk):
     active = request.session.get("browser_viewer", {}).get("account") == account.pk
     return render(request, "resale/interactive_viewer.html", {
         "account": account, "active": active, "offerup": account.marketplace == Channel.OFFERUP,
+        "can_pick": offerup_viewer_allowed(account, "publish"),
     })
 
 
@@ -122,15 +126,19 @@ def viewer_control(request, pk):
         if len(request.body) > 2048:
             raise ValueError
         data = json.loads(request.body)
-        if not isinstance(data, dict) or data.get("action") not in ("click", "key", "text", "back", "scroll"):
+        if not isinstance(data, dict) or data.get("action") not in ("click", "key", "text", "back", "scroll", "pick"):
             raise ValueError
     except (ValueError, RecursionError):
         return JsonResponse({"error": "Invalid browser control."}, status=400)
+    if data["action"] == "pick" and not offerup_viewer_allowed(account, "publish"):
+        raise Http404
     try:
         result = viewer_request(key, data["action"], {field: value for field, value in data.items() if field != "action"})
+        if data["action"] == "pick":
+            return JsonResponse({"label": result["label"]})
         return HttpResponse(b64decode(result["image"]), content_type="image/jpeg")
     except ViewerError as error:
-        return JsonResponse({"error": str(error)}, status=409)
+        return JsonResponse({"error": str(error), "code": error.code}, status=409)
 
 
 @require_POST

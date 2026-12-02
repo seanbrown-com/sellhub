@@ -122,6 +122,7 @@ if (browserControl) {
   const csrf = textForm.elements.csrfmiddlewaretoken.value;
   let pending = false;
   let frameUrl;
+  const picker = browserControl.querySelector("[data-viewer-pick]");
 
   async function send(action) {
     if (pending) return;
@@ -137,6 +138,11 @@ if (browserControl) {
         const result = await response.json();
         throw new Error(result.error || "The browser control failed.");
       }
+      if (action.action === "pick") {
+        const result = await response.json();
+        status.textContent = result.label;
+        return;
+      }
       const previous = frameUrl;
       frameUrl = URL.createObjectURL(await response.blob());
       image.src = frameUrl;
@@ -151,7 +157,9 @@ if (browserControl) {
   image.addEventListener("click", (event) => {
     if (!image.naturalWidth || !image.naturalHeight) return;
     const box = image.getBoundingClientRect();
-    send({ action: "click",
+    const pick = picker?.getAttribute("aria-pressed") === "true";
+    if (pick) picker.setAttribute("aria-pressed", "false");
+    send({ action: pick ? "pick" : "click",
       x: Math.floor((event.clientX - box.left) * image.naturalWidth / box.width),
       y: Math.floor((event.clientY - box.top) * image.naturalHeight / box.height) });
   });
@@ -169,6 +177,11 @@ if (browserControl) {
     const text = input.value;
     input.value = "";
     send({ action: "text", text });
+  });
+  picker?.addEventListener("click", () => {
+    const enabled = picker.getAttribute("aria-pressed") !== "true";
+    picker.setAttribute("aria-pressed", String(enabled));
+    status.textContent = enabled ? "Select a field in the OfferUp posting form." : "";
   });
   browserControl.querySelector("[data-viewer-back]").addEventListener("click", () => send({ action: "back" }));
   browserControl.querySelectorAll("[data-viewer-scroll]").forEach((button) => {

@@ -8,7 +8,20 @@ from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
 
 
 class OfferUpPageError(Exception):
-    pass
+    def __init__(self, message, code="verification_failed"):
+        super().__init__(message)
+        self.code = code
+
+
+async def check_page(page, response=None):
+    if response is not None and response.status == 429:
+        raise OfferUpPageError("OfferUp asked you to slow down. Wait before checking again.", "site_rate_limit")
+    challenge = page.get_by_role("heading", name="Verify you are human", exact=True)
+    if (response is not None and response.status == 403) or await challenge.count():
+        raise OfferUpPageError("OfferUp requires your attention. Complete any account prompt in the viewer.",
+                               "account_challenge")
+    if (response is not None and response.status == 401) or urlsplit(page.url).path.rstrip("/") in {"/login", "/signin"}:
+        raise OfferUpPageError("The OfferUp session needs sign-in. Reconnect the seller browser.", "auth_expired")
 
 
 def listing_identity(url):
@@ -25,12 +38,16 @@ def listing_identity(url):
 
 
 async def visible_control(locator, label):
-    if await locator.count() != 1 or not await locator.is_visible():
-        raise OfferUpPageError(f"Could not identify one visible {label} control.")
+    count = await locator.count()
+    if count > 1:
+        raise OfferUpPageError(f"More than one control matches {label}.", "selector_ambiguous")
+    if not count or not await locator.is_visible():
+        raise OfferUpPageError(f"Could not identify one visible {label} control.", "selector_missing")
     return locator
 
 
 async def prepare_listing(page, values, labels, photos):
+    await check_page(page)
     if not offerup_url(page.url) or urlsplit(page.url).hostname not in {"offerup.com", "www.offerup.com"}:
         raise OfferUpPageError("Open the OfferUp posting form first.")
     await visible_control(page.get_by_role("button", name="Post item", exact=True), "Post item")
@@ -51,9 +68,11 @@ async def prepare_listing(page, values, labels, photos):
 
 
 async def refresh_listing(page, profile, remote_id, seller_label):
+    await check_page(page)
     if not remote_id or listing_identity(page.url) != remote_id:
         raise OfferUpPageError("Open the exact OfferUp listing in the viewer.")
     response = await page.reload(wait_until="domcontentloaded", timeout=10_000)
+    await check_page(page, response)
     if response is None or not response.ok or listing_identity(page.url) != remote_id:
         raise OfferUpPageError("OfferUp did not return that listing after reload.")
     seller = await visible_control(page.get_by_role("link", name=seller_label, exact=True), "seller profile")
@@ -94,3 +113,23 @@ async def verify_status(page, profile, remote_id, seller_label, status_label, pr
     if price_label and state == "active":
         result["price"] = str(await displayed_price(page, price_label))
     return result
+
+
+async def pick_form_label(page, x, y):
+    await check_page(page)
+    await visible_control(page.get_by_role("button", name="Post item", exact=True), "Post item")
+    label = await page.evaluate("""([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        const control = hit?.closest('input, textarea, select') || hit?.closest('label')?.control;
+        if (!control || !['text', 'number', 'file', 'textarea', 'select-one'].includes(control.type) ||
+            ['current-password', 'new-password', 'one-time-code', 'username'].includes(control.autocomplete)) {
+            return '';
+        }
+        return control.getAttribute('aria-label') ||
+            Array.from(control.labels || []).map(label => label.textContent.trim()).join(' ');
+    }""", [x, y])
+    if not isinstance(label, str) or not label.isprintable() or not 1 <= len(label) <= 100:
+        raise OfferUpPageError("Pick a labeled posting input or enter the label manually.", "selector_missing")
+    if await page.get_by_label(label, exact=True).count() != 1:
+        raise OfferUpPageError("The field label is ambiguous. Choose another control.", "selector_ambiguous")
+    return label
