@@ -312,6 +312,18 @@ def approve_demo_browser(request, pk):
 @require_POST
 @never_cache
 @transaction.atomic
+def discard_demo_preview(request, pk):
+    view = owned_browser_job(request, pk)
+    BrowserWorkflowAccount.objects.select_for_update().get(pk=view.browser_account_id)
+    if view.kind != OperationKind.DEMO_OPEN:
+        raise Http404
+    Operation.objects.filter(pk=view.pk, state=OperationState.VERIFIED).update(payload={})
+    return redirect("browser_accounts")
+
+
+@require_POST
+@never_cache
+@transaction.atomic
 def start_demo_publish(request, pk):
     test = get_object_or_404(Operation, pk=pk, owner=request.user, kind=OperationKind.WORKFLOW_TEST,
                             state=OperationState.VERIFIED, workflow_version__definition__owner=request.user)

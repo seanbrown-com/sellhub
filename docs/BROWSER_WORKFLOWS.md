@@ -25,7 +25,7 @@ To revise a locator, use **Import a revised workflow** and test the new version.
 3. Click **Publish** in the preview after capturing all fields. The recorder checks the filled form and records the publish step without submitting. Name the workflow and click **Save recorded draft**.
 4. Review the recorded bindings and run a dry test with a different demo item. The draft uses that item's values. You can also revise the draft through the workflow editor.
 
-Recordings expire after 20 minutes. Saving a draft clears its preview frames. The recorder stores an ordered list of supported controls and bindings, independent of the demo values shown in the preview.
+Recordings expire after 20 minutes. Saving a draft clears its preview frames. The recorder stores an ordered list of supported controls and bindings, independent of the demo values shown in the preview. Celery Beat purges expired browser previews and session state every five minutes. Use **Discard preview** to cancel a pending demo sign-in, or revoke the account to clear its session and previews.
 
 ## Test publication and ending
 
@@ -69,4 +69,4 @@ The first pilot covers publishing. OfferUp documents a desktop posting dialog wi
 
 ## Verification
 
-Migrations `0008_browser_workflow_dry_runs` through `0011_demo_workflow_recording` add versioned drafts, browser accounts, demo listings, encrypted browser sessions, and recordings. The PostgreSQL and Chrome suite passed 63 tests. A mobile-width Chrome walkthrough captured the demo form, saved a draft, and replayed it with another fixture. A disposable Docker Desktop Compose stack with production settings verified recording and replay through Celery, along with demo publication, ending, and revocation. It also verified that the browser container could not reach PostgreSQL and that the web health check passed after the browser worker stopped. Verification on the Proxmox guest is pending.
+Migrations `0008_browser_workflow_dry_runs` through `0013_offerup_permission_attestations` cover the demo builder, activation history, and OfferUp attestations. The PostgreSQL and Chrome regression suite passed 67 tests, and two additional browser retention tests passed on PostgreSQL. Disposable Compose runs verified recording, replay, isolated browser networking, and demo publication and ending with approved inventory and its photo. The latest run also verified OfferUp attestation with live browser actions gated. Proxmox guest and live OfferUp verification are pending.

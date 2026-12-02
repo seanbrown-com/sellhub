@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_variables
 
-from .models import BrowserWorkflowAccount, BrowserWorkflowSession, Operation, OperationKind
+from .models import BrowserWorkflowAccount, BrowserWorkflowSession, Operation, OperationKind, OperationState
 from .providers.base import ProviderError
 from .workflow_capabilities import require_capability
 
@@ -19,6 +19,7 @@ from .workflow_capabilities import require_capability
 DEMO_COOKIE = "sellhub_demo_seller"
 SESSION_AGE = timedelta(hours=2)
 VIEW_AGE = timedelta(minutes=5)
+RECORDING_AGE = timedelta(minutes=20)
 SIGNING_SALT = "sellhub.demo.browser.identity.v1"
 
 
@@ -87,3 +88,11 @@ def revoke_account(account):
         account.save(update_fields=["revoked_at"])
     BrowserWorkflowSession.objects.filter(account=account).delete()
     Operation.objects.filter(browser_account=account, kind__in=[OperationKind.DEMO_OPEN, OperationKind.DEMO_RECORD]).update(payload={})
+
+
+def purge_expired_browser_data():
+    now = timezone.now()
+    BrowserWorkflowSession.objects.filter(expires_at__lte=now).delete()
+    previews = Operation.objects.filter(state=OperationState.VERIFIED, payload__result__preview__isnull=False)
+    previews.filter(kind=OperationKind.DEMO_OPEN, created_at__lte=now - VIEW_AGE).update(payload={})
+    previews.filter(kind=OperationKind.DEMO_RECORD, recording__created_at__lte=now - RECORDING_AGE).update(payload={})

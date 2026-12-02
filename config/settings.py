@@ -115,4 +115,7 @@ CELERY_TASK_EAGER_PROPAGATES = True
 CELERY_TASK_IGNORE_RESULT = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_TIME_LIMIT = 240
-CELERY_BEAT_SCHEDULE = {"recover-durable-operations": {"task": "resale.tasks.dispatch_due", "schedule": 15}}
+CELERY_BEAT_SCHEDULE = {
+    "recover-durable-operations": {"task": "resale.tasks.dispatch_due", "schedule": 15},
+    "purge-expired-browser-data": {"task": "resale.tasks.cleanup_browser_data", "schedule": 300},
+}

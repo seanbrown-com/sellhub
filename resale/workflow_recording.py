@@ -1,6 +1,5 @@
 from base64 import b64encode
 from copy import deepcopy
-from datetime import timedelta
 
 from django.db import transaction
 from django.template.loader import render_to_string
@@ -14,10 +13,9 @@ from .workflow_demo import (
     DEMO_URL, DemoStepError, demo_values, find_locator, offline_browser, run_step, viewport_bounds,
 )
 from .workflow_schema import EXAMPLE_WORKFLOW, FIXTURES, validate_document
-from .workflow_sessions import demo_identity_matches, storage_for
+from .workflow_sessions import RECORDING_AGE, demo_identity_matches, storage_for
 
 
-RECORDING_AGE = timedelta(minutes=20)
 RECORDABLE = {
     "title": "Title", "description": "Description", "price": "Price", "category": "Category",
     "condition": "Condition", "photos": "Photos", "preview": "Preview", "publish": "Publish",

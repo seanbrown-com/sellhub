@@ -11,6 +11,9 @@
             style="left:{{ control.left|unlocalize }}%;top:{{ control.top|unlocalize }}%;width:{{ control.width|unlocalize }}%;height:{{ control.height|unlocalize }}%"></button>
     {% else %}<button type="submit" class="primary">Continue as demo seller</button>{% endif %}
   </form>
+  <form method="post" action="{% url 'discard_demo_preview' op.pk %}">
+    {% csrf_token %}<button>Discard preview</button>
+  </form>
   {% elif not working %}
   <p><a href="{% url 'browser_accounts' %}">Return to browser accounts</a></p>
   {% endif %}

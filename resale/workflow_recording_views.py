@@ -13,7 +13,8 @@ from .models import BrowserWorkflowAccount, OperationKind, OperationState, Workf
 from .operations import IN_PROGRESS, enqueue
 from .tasks import notify_worker
 from .workflow_capabilities import capabilities
-from .workflow_recording import RECORDABLE, RECORDING_AGE, available_actions, recorded_document, recording_expired
+from .workflow_recording import RECORDABLE, available_actions, recorded_document, recording_expired
+from .workflow_sessions import RECORDING_AGE
 from .workflow_views import DemoRunForm, save_version
 
 
