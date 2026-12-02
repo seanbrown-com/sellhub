@@ -250,6 +250,7 @@ class Listing(models.Model):
     channel = models.CharField(max_length=12, choices=Channel)
     connection = models.ForeignKey(Connection, null=True, on_delete=models.PROTECT)
     draft = models.OneToOneField(ListingDraft, null=True, on_delete=models.PROTECT)
+    browser_account = models.ForeignKey("BrowserWorkflowAccount", on_delete=models.RESTRICT, null=True, blank=True)
     remote_id = models.CharField(max_length=180, blank=True)
     url = models.URLField(max_length=800, blank=True)
     state = models.CharField(max_length=24, choices=ListingState)

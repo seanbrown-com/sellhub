@@ -59,13 +59,11 @@ Sign in to Sell Hub over HTTPS and follow the demo flow above. The application w
 
 Browser runs are available in opted-in local development and Docker Compose deployments. The importer and runner accept the bundled demo marketplace. Chromium receives synthetic forms and fixture values, with page network requests blocked. The demo recorder supports the listing form and restores progress from the captured steps for each frame. Real seller accounts can be registered by marketplace and label and are marked **Permission review required**.
 
-The next phases add a live interactive viewer for permitted seller sign-in and extend recording to authorized sites and actions. Inbox sync has a separate read-only rollout with its own site/account permission, scheduling, and deduplication. Existing API adapters and assisted workflows remain available through their current screens.
-
 ### OfferUp pilot
 
 Register the intended OfferUp seller under **Browser accounts**. Open **OfferUp publishing permission** and record the account holder's attestation. Enter an expiration date if the grant specifies one. The permission history keeps grants and withdrawals. An attestation records the account holder's statement, and **Pilot pending** identifies that the browser adapter has yet to be verified.
 
-The first pilot covers publishing. OfferUp documents a desktop posting dialog with photos, a title, price, category, condition, and location. The live form needs to be observed before recording its selectors or activating automatic publishing. Use the assisted workflow while the adapter is pending. [OfferUp desktop posting instructions](https://help.offerup.com/hc/en-us/articles/360031987592-Post-an-item-to-sell)
+The pilot fills approved listing fields in the desktop posting form. Approve an OfferUp preview, then choose **Prepare in OfferUp browser**. In your connected viewer, open the posting form and identify its title, description, price, and file input labels. Fill the approved draft, review the remaining category, condition and location fields, and post inside OfferUp. Open the resulting listing in the same viewer and supply the visible seller link text and price control label. Sell Hub reloads the listing and checks its identity, seller, title and price before adding it to inventory. [OfferUp desktop posting instructions](https://help.offerup.com/hc/en-us/articles/360031987592-Post-an-item-to-sell)
 
 ### Interactive seller browser
 

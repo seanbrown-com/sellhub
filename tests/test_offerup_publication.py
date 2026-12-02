@@ -1,0 +1,100 @@
+import asyncio
+import os
+
+import pytest
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+
+from deploy.offerup_page import OfferUpPageError, prepare_listing, verify_listing
+from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Listing, ListingDraft
+from resale.workflow_sessions import save_session
+from tests.test_workflow import priced, reviewed
+
+
+PROFILE = "https://offerup.com/p/123"
+ITEM_URL = "https://offerup.com/item/detail/0243d320-9a18-4cc4-ba7a-77bf80b5bb29"
+
+
+def test_offerup_form_preparer_and_readback_against_controlled_page():
+    api = pytest.importorskip("playwright.async_api")
+
+    async def test():
+        async with api.async_playwright() as tools:
+            browser = await tools.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            context = await browser.new_context(offline=True, service_workers="block")
+            page = await context.new_page()
+            form = """
+            <form method="post"><label>Title <input></label><label>Description <textarea></textarea></label>
+            <label>Price <input></label><label>Photos <input type="file"></label><button>Post item</button></form>
+            """
+            item = """<h1>Approved title</h1><p aria-label="Listing price">$125.00</p><a href="/p/123">Seller</a>"""
+            posts = []
+
+            async def route(handler):
+                if handler.request.method != "GET":
+                    posts.append(handler.request.url)
+                    await handler.abort()
+                else:
+                    await handler.fulfill(content_type="text/html", body=item if handler.request.url == ITEM_URL else form)
+
+            await context.route("**/*", route)
+            await page.goto("https://offerup.com/")
+            await prepare_listing(page, {"title": "Approved title", "description": "Approved copy", "price": "125.00"},
+                                  {"title": "Title", "description": "Description", "price": "Price", "photos": "Photos"},
+                                  [{"name": "sample.jpg", "buffer": "AQID"}])
+            assert await page.get_by_label("Photos", exact=True).evaluate("(input) => input.files.length") == 1
+            assert not posts
+            await page.goto(ITEM_URL)
+            assert (await verify_listing(page, PROFILE, "Approved title", "125", "Seller", "Listing price"))["url"] == ITEM_URL
+            with pytest.raises(OfferUpPageError, match="seller"):
+                await verify_listing(page, "https://offerup.com/p/456", "Approved title", "125", "Seller", "Listing price")
+            with pytest.raises(OfferUpPageError, match="price"):
+                await verify_listing(page, PROFILE, "Approved title", "100", "Seller", "Listing price")
+            await browser.close()
+
+    asyncio.run(test())
+
+
+@pytest.mark.django_db
+def test_offerup_registration_requires_approved_draft_and_provider_evidence(owner_client, owner, priced, settings, monkeypatch):
+    settings.SECRET_KEY = "private-offerup-pilot-test-secret-for-encrypted-sessions"
+    settings.BROWSER_VIEWER_URL = "http://private-viewer.invalid"
+    settings.BROWSER_VIEWER_KEY = "viewer-secret-used-for-unit-tests-only"
+    settings.OFFERUP_VIEWER_ENABLED = True
+    owner_client.force_login(owner)
+    account = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="offerup", label="Seller")
+    BrowserPermissionAttestation.objects.create(account=account, action="publish", granted=True, recorded_by=owner)
+    save_session(account, {"cookies": [], "origins": []}, remote_identity=PROFILE)
+    session = owner_client.session
+    session["browser_viewer"] = {"account": account.pk, "id": "private-viewer", "profile": PROFILE}
+    session.save()
+    draft = ListingDraft.objects.create(item=priced, channel="offerup", revision=priced.revision,
+                                        approved_at=timezone.now(), snapshot={
+        "title": "Approved title", "body": "Approved copy", "price": "125.00",
+        "photo_ids": list(priced.photos.values_list("pk", flat=True)),
+    })
+    calls = []
+    evidence = {"url": "https://example.org/fake", "remote_id": "fake"}
+
+    def viewer(key, action, data):
+        calls.append((key, action, data))
+        return evidence
+
+    monkeypatch.setattr("resale.workflow_offerup.viewer_request", viewer)
+    verify = reverse("verify_offerup_draft", args=[draft.pk])
+    readback = {"seller_label": "Seller", "price_label": "Listing price"}
+    assert owner_client.post(verify, readback).status_code == 302 and not calls
+    prepare = reverse("prepare_offerup_draft", args=[draft.pk])
+    assert owner_client.post(prepare, {
+        "title": "Title", "description": "Description", "price": "Price", "photos": "Photos",
+    }).status_code == 302
+    assert calls[-1][1] == "prepare" and calls[-1][2]["values"]["price"] == "125.00"
+    assert len(calls[-1][2]["photos"]) == 1
+    owner_client.post(verify, readback)
+    assert not Listing.objects.exists()
+    evidence = {"url": ITEM_URL, "remote_id": ITEM_URL.split("/")[-1]}
+    assert owner_client.post(verify, readback).url == reverse("detail", args=[priced.pk])
+    listing = Listing.objects.get()
+    assert listing.browser_account == account and listing.verification_source == "marketplace"
+    assert listing.url == ITEM_URL and owner_client.post(verify, readback).status_code == 404

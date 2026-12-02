@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.async_api import async_playwright
 
+from .offerup_page import OfferUpPageError, prepare_listing, verify_listing
 from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
 
 VIEWPORT = {"width": 800, "height": 480}
@@ -41,6 +42,8 @@ class Viewer:
         self.page = page
         self.cookie = cookie
         self.profile = profile
+        self.verified = False
+        self.read_only = False
         self.started = self.touched = time.monotonic()
         self.lock = asyncio.Lock()
 
@@ -51,7 +54,7 @@ class Viewer:
     async def handle(self, route):
         request = route.request
         if self.profile:
-            if offerup_url(request.url):
+            if offerup_url(request.url) and (not self.read_only or request.method in {"GET", "HEAD", "OPTIONS"}):
                 await route.continue_()
             else:
                 await route.abort()
@@ -101,6 +104,7 @@ class Viewer:
                             or current.path not in {"", "/"} or await label.count() != 1 or not await label.is_visible()
                             or profile_identity(urljoin(self.page.url, await label.get_attribute("href") or "")) != self.profile):
                         raise ViewerError("Open the signed-in account menu and check its View Public Profile link.")
+                    self.verified = True
                     return {"identity": self.profile, "storage": await self.context.storage_state()}
                 await self.page.goto(IDENTITY_URL, wait_until="domcontentloaded", timeout=6_000)
                 if await self.page.get_by_role("heading", name="Demo seller verified", exact=True).count() != 1:
@@ -114,6 +118,24 @@ class Viewer:
                 if type(amount) is not int or amount not in (-400, 400):
                     raise ViewerError("Choose a scroll direction.")
                 await self.page.mouse.wheel(0, amount)
+            elif action == "prepare":
+                if not self.profile or not self.verified:
+                    raise ViewerError("Verify the OfferUp session before preparing a listing.")
+                self.read_only = True
+                try:
+                    await prepare_listing(self.page, data["values"], data["labels"], data["photos"])
+                finally:
+                    self.read_only = False
+                return {}
+            elif action == "readback":
+                if not self.profile or not self.verified:
+                    raise ViewerError("Verify the OfferUp session before reading a listing.")
+                self.read_only = True
+                try:
+                    return await verify_listing(self.page, self.profile, data["title"], data["price"],
+                                                data["seller_label"], data["price_label"])
+                finally:
+                    self.read_only = False
             elif action != "frame":
                 raise ViewerError("Unknown browser command.")
             image = await self.page.screenshot(type="jpeg", quality=70, timeout=6_000)
@@ -202,7 +224,8 @@ def make_handler(service, loop, secret):
             match = re.fullmatch(r"/viewers/([a-f0-9]{32})/([a-z]+)", self.path)
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not match or not 0 < size <= 4096:
+                limit = 28 * 1024 * 1024 if match and match[2] == "prepare" else 4096
+                if not match or not 0 < size <= limit:
                     raise ValueError
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
@@ -212,8 +235,8 @@ def make_handler(service, loop, secret):
                 return
             future = asyncio.run_coroutine_threadsafe(service.request(*match.groups(), data), loop)
             try:
-                result = future.result(timeout=14)
-            except ViewerError as error:
+                result = future.result(timeout=26 if match[2] in ("prepare", "readback") else 14)
+            except (ViewerError, OfferUpPageError) as error:
                 self.reply(409, {"error": str(error)})
             except Exception:
                 future.cancel()

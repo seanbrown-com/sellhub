@@ -128,7 +128,7 @@ def test_offerup_viewer_requires_current_attestation_and_matches_public_seller(o
     assert browser.post(save).url == reverse("interactive_viewer", args=[account.pk])
     assert not BrowserWorkflowSession.objects.exists()
     observed = profile
-    assert browser.post(save).url == reverse("browser_accounts")
+    assert browser.post(save).url == reverse("interactive_viewer", args=[account.pk])
     assert BrowserWorkflowSession.objects.get(account=account).remote_identity == profile
     BrowserPermissionAttestation.objects.create(account=account, action="publish", granted=False,
                                                   recorded_by=grant.recorded_by)

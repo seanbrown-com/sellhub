@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block title %}Prepare OfferUp listing · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'detail' draft.item_id %}#previews">← Listing previews</a>
+<div class="page-title"><div><h1>Prepare OfferUp listing</h1><p class="muted">{{ draft.snapshot.title }} · USD {{ draft.snapshot.price }}</p></div></div>
+<section class="panel flow">
+  {% if viewer_pk %}<p><a href="{% url 'interactive_viewer' viewer_pk %}" target="_blank" rel="noopener">Open OfferUp viewer</a></p>{% endif %}
+  <p>Verify the seller session and open the posting form in the viewer. Enter the exact control labels from that form.</p>
+  <form method="post" action="{% url 'prepare_offerup_draft' draft.pk %}" class="flow">
+    {% csrf_token %}{{ form.as_p }}
+    <div><button>Fill approved fields</button></div>
+  </form>
+  {% if prepared %}
+  <h2>Verify the posted listing</h2>
+  <p>In OfferUp, check the filled fields, photos, category, condition, and location. Submit the listing in the viewer and leave its item page open.</p>
+  <form method="post" action="{% url 'verify_offerup_draft' draft.pk %}" class="flow">
+    {% csrf_token %}{{ readback_form.as_p }}
+    <div><button class="primary">Verify and register listing</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

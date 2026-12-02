@@ -15,6 +15,9 @@
           <p class="preserve" id="copy-{{ card.key }}">{{ card.approved.body }}</p>
           {% if card.open_url and not item.frozen %}
           <div class="inline"><button type="button" data-copy="copy-{{ card.key }}">Copy description</button><a class="button" href="{{ card.open_url }}" target="_blank" rel="noreferrer">Open {{ card.label }}</a><a class="button" href="{% url 'assets' item.pk card.draft.id %}">Download copy and photos</a></div>
+          {% if card.key == 'offerup' and request.session.browser_viewer.profile and not card.draft.listing %}
+          <p><a class="button" href="{% url 'offerup_draft' card.draft.id %}">Prepare in the OfferUp browser</a></p>
+          {% endif %}
           {% endif %}
         {% elif card.form and not item.frozen %}
           <details>

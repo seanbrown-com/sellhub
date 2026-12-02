@@ -2,7 +2,7 @@ FROM python:3.13-slim-bookworm
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PLAYWRIGHT_BROWSERS_PATH=/opt/playwright HOME=/tmp
 COPY requirements-browser.txt /tmp/requirements-browser.txt
-COPY deploy/browser_viewer.py deploy/browser_egress.py deploy/viewer_policy.py /opt/sellhub/deploy/
+COPY deploy/browser_viewer.py deploy/browser_egress.py deploy/viewer_policy.py deploy/offerup_page.py /opt/sellhub/deploy/
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && pip install --no-cache-dir -r /tmp/requirements-browser.txt \
     && python -m playwright install --with-deps --only-shell chromium \

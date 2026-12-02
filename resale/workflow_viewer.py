@@ -55,7 +55,7 @@ def viewer_request(key, action, data=None):
         response = httpx.post(
             f"{settings.BROWSER_VIEWER_URL.rstrip('/')}/viewers/{key}/{action}", json=data or {},
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
-            timeout=httpx.Timeout(16, connect=3), trust_env=False,
+            timeout=httpx.Timeout(28 if action in ("prepare", "readback") else 16, connect=3), trust_env=False,
         )
         result = response.json()
     except (httpx.HTTPError, ValueError):
@@ -156,9 +156,10 @@ def save_viewer(request, pk):
     except (ViewerError, ProviderError) as error:
         messages.error(request, str(error))
         return redirect("interactive_viewer", pk=pk)
-    close_viewer_session(request)
+    if account.marketplace != Channel.OFFERUP:
+        close_viewer_session(request)
     messages.success(request, "Seller browser session verified and saved.")
-    return redirect("browser_accounts")
+    return redirect("interactive_viewer", pk=pk) if profile else redirect("browser_accounts")
 
 
 def close_viewer_session(request):
