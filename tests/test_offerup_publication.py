@@ -25,8 +25,14 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             context = await browser.new_context(offline=True, service_workers="block")
             page = await context.new_page()
             form = """
-            <form method="post"><label>Title <input></label><label>Description <textarea></textarea></label>
-            <label>Price <input></label><label>Photos <input type="file"></label><button>Post item</button></form>
+            <label>Title <input id="background-title"></label>
+            <form method="post">
+              <span id="title-caption">Title</span><input id="title" aria-labelledby="title-caption">
+              <textarea placeholder="Describe your item"></textarea>
+              <label>Price <input></label>
+              <label for="photos" style="display:block;width:50px;height:20px;background:grey"></label>
+              <input type="file" id="photos" hidden><button>POST ITEM</button>
+            </form>
             """
             item = """<h1>Approved title</h1><p aria-label="Listing price">$125.00</p><a href="/p/123">Seller</a>
             <p aria-label="Availability">Archived</p>"""
@@ -43,12 +49,21 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
 
             await context.route("**/*", route)
             await page.goto("https://offerup.com/")
-            box = await page.get_by_label("Title", exact=True).bounding_box()
-            assert await pick_form_label(page, box["x"] + 3, box["y"] + 3) == "Title"
+            for selector, label in [
+                ("#title", "Title"), ("#title-caption", "Title"), ("textarea", "Placeholder: Describe your item"),
+                ('label[for="photos"]', "Photo file input"),
+            ]:
+                box = await page.locator(selector).bounding_box()
+                assert await pick_form_label(page, box["x"] + 3, box["y"] + 3) == label
+            outside = await page.locator("#background-title").bounding_box()
+            with pytest.raises(OfferUpPageError, match="inside the OfferUp posting form"):
+                await pick_form_label(page, outside["x"] + 3, outside["y"] + 3)
             await prepare_listing(page, {"title": "Approved title", "description": "Approved copy", "price": "125.00"},
-                                  {"title": "Title", "description": "Description", "price": "Price", "photos": "Photos"},
+                                  {"title": "Title", "description": "Placeholder: Describe your item", "price": "Price",
+                                   "photos": "Photo file input"},
                                   [{"name": "sample.jpg", "buffer": "AQID"}])
-            assert await page.get_by_label("Photos", exact=True).evaluate("(input) => input.files.length") == 1
+            assert await page.locator("#photos").evaluate("(input) => input.files.length") == 1
+            assert await page.locator("#background-title").input_value() == ""
             assert not posts
             await page.goto(ITEM_URL)
             assert (await verify_listing(page, PROFILE, "Approved title", "125", "Seller", "Listing price"))["url"] == ITEM_URL

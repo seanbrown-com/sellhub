@@ -83,7 +83,7 @@ The OfferUp viewer uses a desktop viewport. To read small controls on a narrower
 
 When an OfferUp link opens a second tab, click **New tab** to see it inside the viewer. For session verification, choose **Main tab** and leave the account menu open with **View Public Profile** visible.
 
-In the OfferUp posting form, **Pick form label** shows the selected input's label for the draft preparer. The picker collects no input values. When OfferUp requests login or shows a challenge, return to the viewer. Rate-limited checks wait before you can use that viewer again. After an uncertain post, first check your OfferUp listings and use the readback form.
+Open the OfferUp posting form, click **Pick form label**, then click an input or its label in the preview. Copy the label shown above the preview into the draft preparation form. The picker collects no input values. When OfferUp requests login or shows a challenge, return to the viewer. Rate-limited checks wait before you can use that viewer again. After an uncertain post, first check your OfferUp listings and use the readback form.
 
 The private viewer uses short-lived browser contexts. Clicks and keystrokes travel through authenticated Sell Hub endpoints, and the text field is cleared after sending. The viewer does not store screenshots, typed text, or credentials. Credentialed OfferUp verification is pending.
 

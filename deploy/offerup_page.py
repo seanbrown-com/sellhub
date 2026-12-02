@@ -1,10 +1,14 @@
 """Constrained controls for the OfferUp pilot's owner-opened posting form."""
+import re
 from base64 import b64decode
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urljoin, urlsplit
 from uuid import UUID
 
 from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
+
+PLACEHOLDER_PREFIX = "Placeholder: "
+UNLABELED_PHOTO_INPUT = "Photo file input"
 
 
 class OfferUpPageError(Exception):
@@ -46,16 +50,30 @@ async def visible_control(locator, label):
     return locator
 
 
-async def prepare_listing(page, values, labels, photos):
+async def posting_form(page):
     await check_page(page)
     if not offerup_url(page.url) or urlsplit(page.url).hostname not in {"offerup.com", "www.offerup.com"}:
         raise OfferUpPageError("Open the OfferUp posting form first.")
-    await visible_control(page.get_by_role("button", name="Post item", exact=True), "Post item")
+    button = await visible_control(page.get_by_role("button", name=re.compile(r"^Post item$", re.IGNORECASE)), "Post item")
+    form = button.locator("xpath=ancestor::*[self::form or self::dialog or @role='dialog'][1]")
+    return form if await form.count() == 1 else page
+
+
+def posting_input(form, label):
+    if label == UNLABELED_PHOTO_INPUT:
+        return form.locator("input[type=file]")
+    if label.startswith(PLACEHOLDER_PREFIX):
+        return form.get_by_placeholder(label[len(PLACEHOLDER_PREFIX):], exact=True)
+    return form.get_by_label(label, exact=True)
+
+
+async def prepare_listing(page, values, labels, photos):
+    form = await posting_form(page)
     controls = {}
     for key in ("title", "description", "price"):
         label = labels[key]
-        controls[key] = await visible_control(page.get_by_label(label, exact=True), label)
-    upload = page.get_by_label(labels["photos"], exact=True)
+        controls[key] = await visible_control(posting_input(form, label), key)
+    upload = posting_input(form, labels["photos"])
     if await upload.count() != 1 or await upload.get_attribute("type") != "file":
         raise OfferUpPageError("Could not identify one photo file input.")
     files = [{"name": photo["name"], "mimeType": "image/jpeg", "buffer": b64decode(photo["buffer"], validate=True)}
@@ -63,7 +81,7 @@ async def prepare_listing(page, values, labels, photos):
     for key, control in controls.items():
         await control.fill(values[key])
         if await control.input_value() != values[key]:
-            raise OfferUpPageError(f"The {labels[key]} field did not keep its approved value.")
+            raise OfferUpPageError(f"The {key} field did not keep its approved value.")
     await upload.set_input_files(files)
 
 
@@ -116,20 +134,43 @@ async def verify_status(page, profile, remote_id, seller_label, status_label, pr
 
 
 async def pick_form_label(page, x, y):
-    await check_page(page)
-    await visible_control(page.get_by_role("button", name="Post item", exact=True), "Post item")
-    label = await page.evaluate("""([x, y]) => {
+    form = await posting_form(page)
+    selected = await page.evaluate_handle("""([x, y]) => {
         const hit = document.elementFromPoint(x, y);
-        const control = hit?.closest('input, textarea, select') || hit?.closest('label')?.control;
+        let control = hit?.closest('input, textarea, select') || hit?.closest('label')?.control;
+        const labelId = hit?.closest('[id]')?.id;
+        if (!control && labelId) {
+            const named = document.querySelectorAll('input[aria-labelledby], textarea[aria-labelledby], select[aria-labelledby]');
+            const matching = [...named].filter(node => node.getAttribute('aria-labelledby').split(/\\s+/).includes(labelId));
+            if (matching.length === 1) control = matching[0];
+        }
         if (!control || !['text', 'number', 'file', 'textarea', 'select-one'].includes(control.type) ||
             ['current-password', 'new-password', 'one-time-code', 'username'].includes(control.autocomplete)) {
-            return '';
+            return null;
         }
-        return control.getAttribute('aria-label') ||
-            Array.from(control.labels || []).map(label => label.textContent.trim()).join(' ');
+        return control;
     }""", [x, y])
-    if not isinstance(label, str) or not label.isprintable() or not 1 <= len(label) <= 100:
-        raise OfferUpPageError("Pick a labeled posting input or enter the label manually.", "selector_missing")
-    if await page.get_by_label(label, exact=True).count() != 1:
-        raise OfferUpPageError("The field label is ambiguous. Choose another control.", "selector_ambiguous")
-    return label
+    try:
+        control = selected.as_element()
+        if control is not None:
+            names, placeholder, is_file = await control.evaluate("""node => {
+                const text = element => element?.textContent.trim() || '';
+                const referenced = (node.getAttribute('aria-labelledby') || '').split(/\\s+/)
+                    .map(id => text(document.getElementById(id))).filter(Boolean).join(' ');
+                return [[referenced, node.getAttribute('aria-label'), [...node.labels].map(text).join(' ')],
+                        node.getAttribute('placeholder'), node.type === 'file'];
+            }""")
+            candidates = [name and " ".join(name.split()) for name in names]
+            if placeholder:
+                candidates.append(PLACEHOLDER_PREFIX + placeholder.strip())
+            if is_file:
+                candidates.append(UNLABELED_PHOTO_INPUT)
+            for name in candidates:
+                if not name or not name.isprintable() or len(name) > 100:
+                    continue
+                locator = posting_input(form, name)
+                if await locator.count() == 1 and await locator.evaluate("(node, selected) => node === selected", control):
+                    return name
+    finally:
+        await selected.dispose()
+    raise OfferUpPageError("Choose an input or its label inside the OfferUp posting form.", "selector_missing")

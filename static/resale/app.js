@@ -126,10 +126,20 @@ if (browserControl) {
   const preview = browserControl.querySelector("[data-viewer-preview]");
   const fullSize = browserControl.querySelector("[data-viewer-full-size]");
 
+  function report(message) {
+    status.textContent = message;
+    status.hidden = !message;
+  }
+
+  function setPicking(enabled) {
+    picker.setAttribute("aria-pressed", String(enabled));
+    preview.toggleAttribute("data-picking", enabled);
+  }
+
   async function send(action) {
     if (pending) return;
     pending = true;
-    status.textContent = "";
+    report(action.action === "pick" ? "Identifying the selected OfferUp field…" : "");
     try {
       const response = await fetch(browserControl.dataset.browserControl, {
         method: "POST",
@@ -142,7 +152,7 @@ if (browserControl) {
       }
       if (action.action === "pick") {
         const result = await response.json();
-        status.textContent = result.label;
+        report(`Copy this label into the Sell Hub preparation form: ${result.label}`);
         return;
       }
       const previous = frameUrl;
@@ -150,17 +160,17 @@ if (browserControl) {
       image.src = frameUrl;
       if (previous) URL.revokeObjectURL(previous);
     } catch (error) {
-      status.textContent = error.message;
+      report(error.message);
     } finally {
       pending = false;
     }
   }
 
   image.addEventListener("click", (event) => {
-    if (!image.naturalWidth || !image.naturalHeight) return;
+    if (pending || !image.naturalWidth || !image.naturalHeight) return;
     const box = image.getBoundingClientRect();
     const pick = picker?.getAttribute("aria-pressed") === "true";
-    if (pick) picker.setAttribute("aria-pressed", "false");
+    if (pick) setPicking(false);
     send({ action: pick ? "pick" : "click",
       x: Math.floor((event.clientX - box.left) * image.naturalWidth / box.width),
       y: Math.floor((event.clientY - box.top) * image.naturalHeight / box.height) });
@@ -181,9 +191,10 @@ if (browserControl) {
     send({ action: "text", text });
   });
   picker?.addEventListener("click", () => {
+    if (pending) return;
     const enabled = picker.getAttribute("aria-pressed") !== "true";
-    picker.setAttribute("aria-pressed", String(enabled));
-    status.textContent = enabled ? "Select a field in the OfferUp posting form." : "";
+    setPicking(enabled);
+    report(enabled ? "Click a field or its label in the OfferUp posting form below." : "");
   });
   fullSize?.addEventListener("click", () => {
     const enabled = preview.toggleAttribute("data-full-size");

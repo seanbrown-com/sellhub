@@ -1,7 +1,7 @@
 from base64 import b64encode
 from decimal import Decimal, InvalidOperation
 
-from deploy.offerup_page import listing_identity
+from deploy.offerup_page import UNLABELED_PHOTO_INPUT, listing_identity
 from django import forms
 from django.contrib import messages
 from django.db import IntegrityError, transaction
@@ -24,7 +24,9 @@ class FormLabels(forms.Form):
     title = forms.CharField(max_length=100, initial="Title", label="Title control label")
     description = forms.CharField(max_length=100, initial="Description", label="Description control label")
     price = forms.CharField(max_length=100, initial="Price", label="Price control label")
-    photos = forms.CharField(max_length=100, label="Photo input label")
+    photos = forms.CharField(max_length=100, label="Photo input label", help_text=(
+        f'If the photo input has no label, use “{UNLABELED_PHOTO_INPUT}” to select the only file input in the form.'
+    ))
 
 
 class ReadbackLabels(forms.Form):

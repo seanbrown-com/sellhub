@@ -16,10 +16,11 @@
       <button type="button" data-viewer-full-size aria-controls="seller-preview" aria-pressed="false">Full size</button>
       {% endif %}
       <button type="button" data-viewer-back>Back</button>
-      {% if can_pick %}<button type="button" data-viewer-pick aria-pressed="false">Pick form label</button>{% endif %}
+      {% if can_pick %}<button type="button" data-viewer-pick aria-controls="seller-preview" aria-pressed="false">Pick form label</button>{% endif %}
       <button type="button" data-viewer-scroll="-400">Scroll up</button>
       <button type="button" data-viewer-scroll="400">Scroll down</button>
     </div>
+    <p class="notice" role="status" data-browser-status hidden></p>
     <div id="seller-preview" class="seller-preview" data-viewer-preview>
       <img class="browser-preview" src="{% url 'viewer_frame' account.pk %}" alt="Seller browser" tabindex="0" data-browser-image>
     </div>
@@ -28,7 +29,6 @@
       <label>Text to send <input type="{% if offerup %}password{% else %}text{% endif %}" data-viewer-input autocomplete="off" maxlength="320" required></label>
       <div><button>Send text</button></div>
     </form>
-    <p role="status" data-browser-status></p>
   </div>
   <form method="post" action="{% url 'save_viewer' account.pk %}">
     {% csrf_token %}<button class="primary">Verify and save session</button>
