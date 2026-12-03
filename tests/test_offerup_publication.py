@@ -34,7 +34,7 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                 <form method="post">
                   <span id="title-caption">Title</span><input id="title" aria-labelledby="title-caption">
                   <textarea placeholder="Describe your item"></textarea>
-                  <label>Price <input type="tel"></label>
+                  <label>Price <input type="tel" oninput="this.value = '$' + this.value"></label>
                   <label for="photos" style="display:block;width:50px;height:20px;background:grey"></label>
                   <input type="file" id="photos" hidden><button hidden>Post item</button><button>Continue</button>
                 </form>
@@ -71,6 +71,7 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                                   [{"name": "sample.jpg", "buffer": "AQID"}])
             assert await page.locator("#photos").evaluate("(input) => input.files.length") == 1
             assert await page.locator("#background-title").input_value() == ""
+            assert await page.get_by_label("Price").input_value() == "$125.00"
 
             await page.locator("form").evaluate("""form => {
                 form.querySelector('label[for="photos"]').outerHTML = '<button type="button">Add photos</button>';
@@ -143,11 +144,15 @@ def test_offerup_chooser_and_confirmed_submit():
                   <button type="button" onclick="selectPhotos()">Add photos</button>
                   <label>Title <input name="title"></label>
                   <label>Description (Optional) <textarea name="description"></textarea></label>
-                  <label>Price <input name="price"></label>
+                  <label>Price <input name="price" onblur="formatPrice(this)"></label>
                 </form>
                 <button form="post" type="submit">Post item</button>
               </div>
               <script>
+                function formatPrice(input) {
+                  const amount = Number(input.value.replace(/[$,]/g, ''));
+                  input.value = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'}).format(amount);
+                }
                 function selectPhotos() {
                   const input = document.createElement('input');
                   input.type = 'file';
@@ -180,12 +185,14 @@ def test_offerup_chooser_and_confirmed_submit():
 
             await context.route("**/*", route)
             await page.goto("https://offerup.com/")
-            values = {"title": "Approved title", "description": "Approved copy", "price": "125.00"}
+            values = {"title": "Approved title", "description": "Approved copy", "price": "1125.50"}
             labels = {"title": "Title", "description": "Description", "price": "Price"}
             photos = [{"name": "approved.jpg", "buffer": "AQID"}]
             viewer = Viewer(context, page, None, PROFILE)
             viewer.verified = True
             token = (await viewer.command("prepare", {"values": values, "labels": labels, "photos": photos}))["token"]
+            price = page.get_by_label("Price")
+            assert await price.input_value() == "$1,125.50"
             await page.get_by_text("1 / 12 Photos", exact=True).wait_for(timeout=4_000)
             assert uploads == [b"\x01\x02\x03"]
             assert not submissions
@@ -199,6 +206,12 @@ def test_offerup_chooser_and_confirmed_submit():
                 await submit_listing(page, values, labels, 1)
             assert not submissions
             await page.get_by_label("Title").fill(values["title"])
+            await price.fill("1125.05")
+            with pytest.raises(OfferUpPageError, match=r"OfferUp shows \$1125\.05\. The approved price is \$1125\.50"):
+                await viewer.command("publish", {"token": token})
+            assert await price.input_value() == "$1,125.05" and not submissions
+            await price.fill(values["price"])
+            await price.blur()
             signed_in_id = 456
             with pytest.raises(OfferUpPageError, match="signed-in OfferUp seller changed"):
                 await viewer.command("publish", {"token": token})

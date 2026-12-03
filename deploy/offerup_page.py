@@ -1,7 +1,7 @@
 """Constrained controls for the OfferUp pilot's owner-opened posting form."""
 import re
 from base64 import b64decode
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from urllib.parse import urljoin, urlsplit
 from uuid import UUID
 
@@ -18,6 +18,7 @@ FIELD_NAMES = ("title", "description", "price")
 PHOTO_COUNT = re.compile(r"\b(\d+)\s*/\s*\d+\s+photos?\b", re.IGNORECASE)
 ADD_PHOTOS = re.compile(r"^Add photos$", re.IGNORECASE)
 POST_ITEM = re.compile(r"^Post item$", re.IGNORECASE)
+USD_PRICE = re.compile(r"\$?\s*(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)")
 
 
 class OfferUpPageError(Exception):
@@ -155,6 +156,23 @@ async def photo_target(page, form, label):
     return upload.set_input_files, await upload.get_attribute("multiple") is not None
 
 
+def parse_usd_price(value):
+    value = value.strip()
+    if not USD_PRICE.fullmatch(value):
+        return None
+    amount = Decimal(value.removeprefix("$").strip().replace(",", ""))
+    return amount if amount > 0 else None
+
+
+async def check_price(control, approved):
+    await control.blur(timeout=2_000)
+    actual = parse_usd_price(await control.input_value(timeout=2_000))
+    expected = Decimal(approved)
+    if actual != expected:
+        observed = f"shows ${actual:f}" if actual is not None else "does not show a valid price"
+        raise OfferUpPageError(f"OfferUp {observed}. The approved price is ${expected:.2f}.")
+
+
 async def prepare_listing(page, values, labels, photos):
     form = await posting_form(page, labels)
     controls = {}
@@ -171,7 +189,9 @@ async def prepare_listing(page, values, labels, photos):
              for photo in photos]
     for key, control in controls.items():
         await control.fill(values[key])
-        if await control.input_value() != values[key]:
+        if key == "price":
+            await check_price(control, values[key])
+        elif await control.input_value() != values[key]:
             raise OfferUpPageError(f"The {key} field did not keep its approved value.")
     await set_files(files, timeout=8_000)
 
@@ -185,14 +205,9 @@ async def check_post_button(page, values, labels, photo_count):
     form = await posting_form(page, labels)
     for key in FIELD_NAMES:
         field = await visible_control(listing_field(form, labels[key]), key)
-        current = await field.input_value(timeout=2_000)
-        matches = current == values[key]
         if key == "price":
-            try:
-                matches = Decimal(current.strip().removeprefix("$").replace(",", "")) == Decimal(values[key])
-            except InvalidOperation:
-                matches = False
-        if not matches:
+            await check_price(field, values[key])
+        elif await field.input_value(timeout=2_000) != values[key]:
             raise OfferUpPageError(f"The OfferUp {key} differs from the approved draft. Fill the approved fields again.")
     button = form.get_by_role("button", name=POST_ITEM).filter(visible=True)
     if form is not page and not await button.count():
@@ -248,11 +263,8 @@ async def refresh_listing(page, profile, remote_id, seller_label):
 
 async def displayed_price(page, price_label):
     amount = await visible_control(page.get_by_label(price_label, exact=True), "price")
-    try:
-        price = Decimal((await amount.inner_text()).strip().removeprefix("$").replace(",", ""))
-    except InvalidOperation:
-        raise OfferUpPageError("The displayed OfferUp price could not be read.") from None
-    if not price.is_finite() or price <= 0:
+    price = parse_usd_price(await amount.inner_text())
+    if price is None:
         raise OfferUpPageError("The displayed OfferUp price could not be read.")
     return price
 
