@@ -19,6 +19,7 @@
   <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}"{% if offerup %} data-browser-refresh="{% url 'viewer_frame' account.pk %}"{% endif %}>
     <div class="inline">
       {% if offerup %}
+      <button type="button" data-viewer-home>OfferUp home</button>
       <button type="button" data-viewer-tab="main">Main tab</button>
       <button type="button" data-viewer-tab="new">New tab</button>
       <button type="button" data-viewer-full-size aria-controls="seller-preview" aria-pressed="false">Full size</button>

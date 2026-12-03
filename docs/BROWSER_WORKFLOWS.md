@@ -83,7 +83,7 @@ The OfferUp viewer uses a desktop viewport. To read small controls on a narrower
 
 While the Sell Hub viewer tab is visible, the preview refreshes about once a second so menus and dialogs can finish animating. The refresh captures the existing browser page and leaves the session's idle timeout in effect.
 
-When an OfferUp link opens a second tab, click **New tab** to see it inside the viewer. For session verification, choose **Main tab** and leave the account menu open with **View Public Profile** visible.
+When an OfferUp link opens a second tab, click **New tab** to see it inside the viewer. Session verification checks the main tab. Use **OfferUp home** to return there if needed, then leave the account menu open with **View Public Profile** visible.
 
 After **Restart browser** or **Resume saved session**, verify the open browser through the account menu. The picker becomes available when the viewer reports **This OfferUp browser is verified**.
 

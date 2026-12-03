@@ -90,6 +90,44 @@ class Viewer:
             raise ViewerError("That tab didn't load an OfferUp page.") from None
         self.page = target
 
+    async def verify_offerup(self):
+        self.verified = False
+        page = self.main_tab
+        if page.is_closed():
+            raise ViewerError("The main tab was closed. Reopen or resume the OfferUp viewer.")
+        current = urlsplit(page.url)
+        if (not offerup_url(page.url) or current.hostname not in {"offerup.com", "www.offerup.com"}
+                or current.path not in {"", "/"}):
+            raise ViewerError("Return to OfferUp home on the main tab, then open the signed-in account menu.")
+
+        name = re.compile(r"^View Public Profile$", re.IGNORECASE)
+        option = page.get_by_role("link", name=name).filter(visible=True)
+        if not await option.count():
+            option = page.get_by_role("menuitem", name=name).filter(visible=True)
+        count = await option.count()
+        if not count:
+            login_name = re.compile(r"^(log|sign) in$", re.IGNORECASE)
+            login = page.get_by_role("button", name=login_name).or_(page.get_by_role("link", name=login_name))
+            if await login.filter(visible=True).count():
+                raise ViewerError("OfferUp shows a Log in button. Sign in on the main tab before verifying.")
+            raise ViewerError("Open your account menu on the main tab and leave View Public Profile visible.")
+        if count != 1:
+            raise ViewerError("OfferUp shows multiple View Public Profile entries. Close the extra menu and try again.")
+
+        href = await option.get_attribute("href")
+        if not href:
+            links = option.locator("a[href]")
+            if await links.count() == 1:
+                href = await links.get_attribute("href")
+        identity = profile_identity(urljoin(page.url, href or ""))
+        if not identity:
+            raise ViewerError("Sell Hub could not read a public profile URL from the OfferUp account menu.")
+        if identity != self.profile:
+            raise ViewerError("The signed-in OfferUp profile differs from the profile registered in Sell Hub.")
+        storage = await self.context.storage_state()
+        self.verified = True
+        return {"identity": identity, "storage": storage}
+
     async def handle(self, route):
         request = route.request
         if self.profile:
@@ -120,7 +158,7 @@ class Viewer:
                 raise ViewerError("This browser session expired.")
             if action != "frame":
                 self.touched = time.monotonic()
-            if self.page.is_closed() and action != "tab":
+            if self.page.is_closed() and action not in {"tab", "home"} and not (action == "verify" and self.profile):
                 raise ViewerError("This tab was closed. Choose another OfferUp tab or restart the browser.")
             if action in {"click", "pick"}:
                 x, y = data.get("x"), data.get("y")
@@ -144,14 +182,7 @@ class Viewer:
                 await self.page.keyboard.insert_text(value)
             elif action == "verify":
                 if self.profile:
-                    label = self.page.get_by_role("link", name=re.compile(r"^View Public Profile$", re.IGNORECASE))
-                    current = urlsplit(self.page.url)
-                    if (not offerup_url(self.page.url) or current.hostname not in {"offerup.com", "www.offerup.com"}
-                            or current.path not in {"", "/"} or await label.count() != 1 or not await label.is_visible()
-                            or profile_identity(urljoin(self.page.url, await label.get_attribute("href") or "")) != self.profile):
-                        raise ViewerError("Open the signed-in account menu and check its View Public Profile link.")
-                    self.verified = True
-                    return {"identity": self.profile, "storage": await self.context.storage_state()}
+                    return await self.verify_offerup()
                 await self.page.goto(IDENTITY_URL, wait_until="domcontentloaded", timeout=6_000)
                 if await self.page.get_by_role("heading", name="Demo seller verified", exact=True).count() != 1:
                     await self.page.goto(SIGNIN_URL, wait_until="domcontentloaded", timeout=6_000)
@@ -161,6 +192,11 @@ class Viewer:
                 await self.page.go_back(wait_until="domcontentloaded", timeout=8_000)
             elif action == "tab":
                 await self.select_tab(data.get("name"))
+            elif action == "home" and self.profile:
+                if self.main_tab.is_closed():
+                    raise ViewerError("The main tab was closed. Reopen or resume the OfferUp viewer.")
+                await self.main_tab.goto(OFFERUP_HOME, wait_until="domcontentloaded", timeout=10_000)
+                self.page = self.main_tab
             elif action == "scroll":
                 amount = data.get("delta")
                 if type(amount) is not int or amount not in (-400, 400):

@@ -159,11 +159,25 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 await new_tab.wait_for_load_state("domcontentloaded")
                 await viewer.command("tab", {"name": "new"})
                 assert viewer.page == new_tab and viewer.page.url == profile
-                with pytest.raises(ViewerError, match="View Public Profile"):
-                    await viewer.command("verify", {})
-                await viewer.command("tab", {"name": "main"})
                 assert (await viewer.command("verify", {}))["identity"] == profile
+                assert viewer.page == new_tab
                 assert await service.request("test-seller", "sessionstatus", {}) == {"verified": True}
+
+                option = viewer.main_tab.get_by_role("link", name="View public profile", exact=True)
+                await option.evaluate("node => { node.setAttribute('role', 'menuitem'); node.href = '/p/456'; }")
+                with pytest.raises(ViewerError, match="differs from the profile registered"):
+                    await viewer.command("verify", {})
+                assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
+                await viewer.main_tab.get_by_role("menuitem", name="View public profile", exact=True).evaluate(
+                    "node => node.href = '/p/123'",
+                )
+                assert (await viewer.command("verify", {}))["identity"] == profile
+
+                await viewer.main_tab.goto(profile)
+                with pytest.raises(ViewerError, match="Return to OfferUp home"):
+                    await viewer.command("verify", {})
+                await viewer.command("home", {})
+                assert viewer.page == viewer.main_tab and viewer.page.url == "https://offerup.com/"
                 last_interaction = viewer.touched
                 assert (await viewer.command("frame", {}))["image"]
                 assert viewer.touched == last_interaction
