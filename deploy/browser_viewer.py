@@ -36,6 +36,17 @@ form{display:grid;gap:.6rem}input,button{font:inherit;padding:.6rem}</style>
 <button type="submit">Sign in</button></form>"""
 
 
+def offerup_verification_surface(url):
+    if not offerup_url(url):
+        return ""
+    parts = urlsplit(url)
+    if parts.hostname not in {"offerup.com", "www.offerup.com"}:
+        return ""
+    return {"": "account menu", "/accounts": "Account Settings", "/accounts/settings": "Account Settings"}.get(
+        parts.path.removesuffix("/"), "",
+    )
+
+
 class ViewerError(Exception):
     pass
 
@@ -63,8 +74,7 @@ class Viewer:
     def require_offerup_verification(self):
         if not self.profile or not self.verified:
             raise OfferUpPageError(
-                "Verify this browser first. Open the account menu on the OfferUp home page and click "
-                "Verify and save session in Sell Hub.",
+                "Verify this browser first. Open OfferUp Account Settings and click Verify and save session in Sell Hub.",
                 "viewer_verification_required",
             )
 
@@ -92,13 +102,17 @@ class Viewer:
 
     async def verify_offerup(self):
         self.verified = False
-        page = self.main_tab
-        if page.is_closed():
-            raise ViewerError("The main tab was closed. Reopen or resume the OfferUp viewer.")
-        current = urlsplit(page.url)
-        if (not offerup_url(page.url) or current.hostname not in {"offerup.com", "www.offerup.com"}
-                or current.path not in {"", "/"}):
-            raise ViewerError("Return to OfferUp home on the main tab, then open the signed-in account menu.")
+        page = self.page
+        if page.is_closed() or offerup_verification_surface(page.url) != "Account Settings":
+            page = self.main_tab
+        verification_url = page.url
+        surface = offerup_verification_surface(verification_url) if not page.is_closed() else ""
+        if not surface:
+            raise ViewerError("Open OfferUp Account Settings from your profile menu, then verify there.")
+
+        signed_out = page.get_by_role("heading", name=re.compile(r"^Log in to access this page$", re.IGNORECASE))
+        if await signed_out.filter(visible=True).count():
+            raise ViewerError("Sign in to OfferUp before verifying your browser session.")
 
         name = re.compile(r"^View Public Profile$", re.IGNORECASE)
         option = page.get_by_role("link", name=name).filter(visible=True)
@@ -106,31 +120,29 @@ class Viewer:
             option = page.get_by_role("menuitem", name=name).filter(visible=True)
         count = await option.count()
         if not count:
-            logout = page.get_by_text(re.compile(r"^log out$", re.IGNORECASE)).filter(visible=True)
-            if await logout.count():
-                raise ViewerError(
-                    "OfferUp shows a signed-in account menu without a public profile link. "
-                    "Sell Hub needs that link to match this session to your registered profile."
-                )
             login_name = re.compile(r"^(log|sign) in$", re.IGNORECASE)
             login = page.get_by_role("button", name=login_name).or_(page.get_by_role("link", name=login_name))
             if await login.filter(visible=True).count():
-                raise ViewerError("OfferUp shows a Log in button. Sign in on the main tab before verifying.")
-            raise ViewerError("Open your account menu on the main tab so Sell Hub can check for your profile link.")
+                raise ViewerError("Sign in to OfferUp before verifying your browser session.")
+            if surface == "Account Settings":
+                raise ViewerError("Sell Hub could not find View Public Profile in OfferUp Account Settings.")
+            raise ViewerError("Open Account Settings from your OfferUp profile menu and verify there.")
         if count != 1:
-            raise ViewerError("OfferUp shows multiple View Public Profile entries. Close the extra menu and try again.")
+            raise ViewerError("OfferUp shows multiple View Public Profile links. Close the account menu and try again.")
 
         href = await option.get_attribute("href")
         if not href:
             links = option.locator("a[href]")
             if await links.count() == 1:
                 href = await links.get_attribute("href")
-        identity = profile_identity(urljoin(page.url, href or ""))
+        identity = profile_identity(urljoin(verification_url, href or ""))
         if not identity:
-            raise ViewerError("Sell Hub could not read a public profile URL from the OfferUp account menu.")
+            raise ViewerError(f"Sell Hub could not read a public profile URL from OfferUp's {surface}.")
         if identity != self.profile:
             raise ViewerError("The signed-in OfferUp profile differs from the profile registered in Sell Hub.")
         storage = await self.context.storage_state()
+        if page.is_closed() or page.url != verification_url:
+            raise ViewerError("The OfferUp page changed during verification. Return to Account Settings and try again.")
         self.verified = True
         return {"identity": identity, "storage": storage}
 

@@ -10,7 +10,7 @@
     {% if viewer_verified %}
     <p class="notice success" data-viewer-verification>This OfferUp browser is verified. Open the posting form to pick fields.</p>
     {% else %}
-    <p class="notice" data-viewer-verification>Verify this browser session to enable the picker. Sign in on the main tab, open the account menu, and click <strong>Verify and save session</strong>. Sell Hub checks for a link to your registered public profile.</p>
+    <p class="notice" data-viewer-verification>Verify this browser session to enable the picker. In OfferUp, sign in and open <strong>Account Settings</strong> from your profile menu. Leave that page open and click <strong>Verify and save session</strong> here.</p>
     {% endif %}
   <form method="post" action="{% url 'save_viewer' account.pk %}">
     {% csrf_token %}<button class="primary">Verify and save session</button>

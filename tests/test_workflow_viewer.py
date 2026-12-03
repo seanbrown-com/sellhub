@@ -115,7 +115,22 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
 
     async def serve_profile(viewer, route):
         if route.request.url == profile:
-            await route.fulfill(content_type="text/html", body="<h1>Seller profile</h1>")
+            await route.fulfill(content_type="text/html", body=(
+                '<h1>Seller profile</h1><a href="/p/123">View Public Profile</a>'
+            ))
+            return
+        if route.request.url == "https://offerup.com/accounts/settings":
+            await route.fulfill(content_type="text/html", body="""
+                <main>
+                  <h1>Account Settings</h1>
+                  <nav aria-label="Account settings">
+                    <a href="/p/123" target="_blank" rel="noopener">View Public Profile</a>
+                  </nav>
+                </main>
+            """)
+            return
+        if route.request.url == "https://offerup.com/accounts":
+            await route.fulfill(content_type="text/html", body="<h1>Log in to access this page</h1>")
             return
         if route.request.url != "https://offerup.com/":
             await route.abort()
@@ -131,7 +146,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
               <a href="/my-items">My items</a>
               <a href="/my-jobs">My jobs</a>
               <a href="/saved">Saved</a>
-              <a href="/account/settings">Account settings</a>
+              <a href="/accounts/settings">Account settings</a>
               <button>Log out</button>
               <a href="/p/123" target="_blank" rel="noopener" hidden>View public profile</a>
             </nav>
@@ -151,7 +166,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 assert blocked.value.code == "viewer_verification_required"
                 menu = await viewer.page.get_by_role("button", name="Profile menu").bounding_box()
                 assert menu and menu["x"] >= 1200
-                with pytest.raises(ViewerError, match="Open your account menu on the main tab"):
+                with pytest.raises(ViewerError, match="Open Account Settings from your OfferUp profile menu"):
                     await viewer.command("verify", {})
                 frame = await viewer.command("click", {"x": int(menu["x"]) + 1, "y": int(menu["y"]) + 1})
                 with Image.open(BytesIO(b64decode(frame["image"]))) as screenshot:
@@ -159,9 +174,29 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 with pytest.raises(ViewerError, match="within the browser"):
                     await viewer.command("click", {"x": 1440, "y": 16})
 
-                with pytest.raises(ViewerError, match="signed-in account menu without a public profile link"):
+                with pytest.raises(ViewerError, match="Open Account Settings from your OfferUp profile menu"):
                     await viewer.command("verify", {})
                 assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
+
+                await viewer.page.get_by_role("link", name="Account settings", exact=True).click()
+                await viewer.page.wait_for_url("https://offerup.com/accounts/settings")
+                assert (await viewer.command("verify", {}))["identity"] == profile
+                assert await service.request("test-seller", "sessionstatus", {}) == {"verified": True}
+
+                option = viewer.page.get_by_role("link", name="View Public Profile", exact=True)
+                await option.evaluate("node => node.href = '/p/456'")
+                with pytest.raises(ViewerError, match="differs from the profile registered"):
+                    await viewer.command("verify", {})
+                assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
+                await option.evaluate("node => node.href = 'https://example.com/p/123'")
+                with pytest.raises(ViewerError, match="could not read a public profile URL"):
+                    await viewer.command("verify", {})
+
+                await viewer.page.goto("https://offerup.com/accounts")
+                with pytest.raises(ViewerError, match="Sign in to OfferUp"):
+                    await viewer.command("verify", {})
+                await viewer.command("home", {})
+                await viewer.page.get_by_role("button", name="Profile menu").click()
 
                 option = viewer.page.get_by_text("View public profile", exact=True)
                 await option.evaluate("node => node.hidden = false")
@@ -187,8 +222,9 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 assert (await viewer.command("verify", {}))["identity"] == profile
 
                 await viewer.main_tab.goto(profile)
-                with pytest.raises(ViewerError, match="Return to OfferUp home"):
+                with pytest.raises(ViewerError, match="Open OfferUp Account Settings"):
                     await viewer.command("verify", {})
+                assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
                 await viewer.command("home", {})
                 assert viewer.page == viewer.main_tab and viewer.page.url == "https://offerup.com/"
                 last_interaction = viewer.touched
