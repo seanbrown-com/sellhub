@@ -2,7 +2,7 @@ from base64 import b64encode
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
-from deploy.offerup_page import listing_identity
+from deploy.offerup_page import listing_identity, matches_location, normalize_location
 from django import forms
 from django.contrib import messages
 from django.db import IntegrityError, transaction
@@ -35,6 +35,20 @@ class FormLabels(forms.Form):
         max_length=100, required=False, label="Photo input label (optional)",
         help_text="Leave blank to detect the upload field automatically, including fields hidden behind a photo button.",
     )
+
+
+class PrepareOfferUpForm(FormLabels):
+    location = forms.CharField(max_length=100, label="Listing city and state", widget=forms.TextInput(attrs={
+        "placeholder": "City, ST",
+    }))
+    location_zip = forms.RegexField(r"\A[0-9]{5}\Z", required=False, max_length=5, label="Location ZIP code (optional)",
+                                    help_text="Use a ZIP code to refine OfferUp’s search results.")
+
+    def clean_location(self):
+        location = normalize_location(self.cleaned_data["location"])
+        if not location:
+            raise forms.ValidationError("Enter one city and two-letter state abbreviation, such as Austin, TX.")
+        return location
 
 
 class ReadbackLabels(forms.Form):
@@ -117,19 +131,22 @@ def offerup_draft(request, pk):
     submitted = draft_session_data(request, "offerup_last_form", draft, account) if account else {}
     last_attempt = draft.item.operations.filter(key=f"{POST_KEY_PREFIX}{draft.pk}").first()
     posting = last_attempt if last_attempt and last_attempt.state == OperationState.PENDING else None
-    attempted_form = None
+    attempted = {}
     if (last_attempt and account and last_attempt.browser_account_id == account.pk
             and last_attempt.payload.get("profile") == profile):
-        attempted_form = last_attempt.payload.get("form")
-    initial_labels = submitted.get("form") or prepared.get("form") or attempted_form or saved.get("form")
+        attempted = last_attempt.payload
+    initial_labels = submitted.get("form") or prepared.get("form") or attempted.get("form") or saved.get("form") or {}
+    selection = submitted or prepared or attempted
+    initial = {**initial_labels, "location": selection.get("location"), "location_zip": selection.get("location_zip")}
     return render(request, "resale/offerup_draft.html", {
-        "draft": draft, "form": FormLabels(initial=initial_labels),
+        "draft": draft, "form": PrepareOfferUpForm(initial=initial),
         "readback_form": ReadbackLabels(initial=saved.get("readback")),
         "prepared": bool(prepared), "post_pending": bool(posting),
         "post_attempt": posting.attempts if posting else None,
         "can_clear_post": bool(posting and account and posting.browser_account_id == account.pk and can_clear_post(posting)),
-        "can_post": bool(prepared.get("token") and prepared.get("viewer") == request.session["browser_viewer"]["id"]
-                         and not posting),
+        "can_post": bool(prepared.get("token") and prepared.get("location")
+                         and prepared.get("viewer") == request.session["browser_viewer"]["id"] and not posting),
+        "prepared_location": prepared.get("location"),
         "viewer_pk": account.pk if account else None, "seller_accounts": seller_accounts,
     })
 
@@ -139,9 +156,9 @@ def offerup_draft(request, pk):
 @sensitive_variables("photos", "values")
 def prepare_offerup_draft(request, pk):
     draft = approved_offerup_draft(request, pk)
-    form = FormLabels(request.POST)
+    form = PrepareOfferUpForm(request.POST)
     if not form.is_valid():
-        messages.error(request, "Enter the title, description, and price labels from the open OfferUp posting form.")
+        messages.error(request, "Check the field labels, listing city and state, and optional five-digit ZIP code.")
         return redirect("offerup_draft", pk=pk)
     try:
         account, key = active_offerup_connection(request)
@@ -154,18 +171,23 @@ def prepare_offerup_draft(request, pk):
         if any(photo_id not in digests for photo_id in ids):
             raise ProviderError("The photos changed. Approve the OfferUp preview again.")
         photos = file_payloads(draft.item, ids, draft.snapshot.get("photo_manifest"), expected_digests=digests)
+        labels = {key: form.cleaned_data[key] for key in FormLabels.base_fields}
+        location, zip_code = form.cleaned_data["location"], form.cleaned_data["location_zip"]
         draft_form = {"draft": pk, "account": account.pk, "profile": account.browser_session.remote_identity,
-                      "form": form.cleaned_data}
+                      "form": labels, "location": location, "location_zip": zip_code}
         request.session["offerup_last_form"] = draft_form
         if prepared_for(request, draft, account):
             request.session.pop("offerup_prepared", None)
-        result = viewer_request(key, "prepare", {"values": values, "labels": form.cleaned_data, "photos": [
-            {"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos
-        ]})
+        result = viewer_request(key, "prepare", {
+            "values": values, "labels": labels, "location": location, "location_zip": zip_code,
+            "photos": [{"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos],
+        })
+        if not matches_location(normalize_location(result.get("location")), location):
+            raise ProviderError("Sell Hub could not confirm the prepared listing location. Check Location in the OfferUp viewer.")
         request.session["offerup_prepared"] = {
             **draft_form, "viewer": key, "token": result.get("token"),
         }
-        messages.success(request, "OfferUp shows the approved photo count. Review the filled fields and photos before posting.")
+        messages.success(request, f"OfferUp shows {location} and the approved photo count. Review the draft before posting.")
     except (ProviderError, ViewerError) as error:
         messages.error(request, str(error))
     return redirect("offerup_draft", pk=pk)
@@ -182,7 +204,8 @@ def post_offerup_draft(request, pk):
     try:
         account, key = active_offerup_connection(request)
         prepared = prepared_for(request, draft, account)
-        if prepared.get("viewer") != key or not prepared.get("token") or not viewer_session_status(key):
+        if (prepared.get("viewer") != key or not prepared.get("token") or not prepared.get("location")
+                or not viewer_session_status(key)):
             raise ProviderError("Fill the approved draft in the current verified OfferUp viewer first.")
         with transaction.atomic():
             item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
@@ -205,7 +228,8 @@ def post_offerup_draft(request, pk):
                 "lease_until": timezone.now() + timedelta(seconds=40),
                 "write_checkpoint": "offerup_browser_post_requested",
                 "message": "Check the OfferUp listing and verify it before posting again.",
-                "payload": {"profile": prepared["profile"], "form": prepared["form"]},
+                "payload": {"profile": prepared["profile"], "form": prepared["form"], "location": prepared["location"],
+                            "location_zip": prepared.get("location_zip", "")},
             })
             audit(item, "OfferUp post requested", actor=request.user, draft=pk)
     except ProviderError as error:

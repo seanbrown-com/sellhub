@@ -20,6 +20,8 @@ FIELD_NAMES = ("title", "description", "price")
 PHOTO_COUNT = re.compile(r"\b(\d+)\s*/\s*\d+\s+photos?\b", re.IGNORECASE)
 ADD_PHOTOS = re.compile(r"^Add photos?$", re.IGNORECASE)
 POST_ITEM = re.compile(r"^Post item$", re.IGNORECASE)
+POST_LOCATION_FIELD = "PostItemForm.LocationField"
+ZIP_CODE = re.compile(r"[0-9]{5}")
 USD_PRICE = re.compile(r"\$?\s*(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)")
 PHOTO_CONFIRM_TIMEOUT = 10_000
 UPLOAD_FAILURE = re.compile(r"^Some media failed to upload(?:\. Please try again)?\.?$", re.IGNORECASE)
@@ -237,9 +239,76 @@ async def check_price(control, approved):
         raise OfferUpPageError(f"OfferUp {observed}. The approved price is ${expected:.2f}.")
 
 
-async def prepare_listing(page, values, labels, photos):
+def normalize_location(value):
+    if not isinstance(value, str) or not value.isprintable():
+        return ""
+    city, separator, state = value.rpartition(",")
+    city, state = " ".join(city.split()), state.strip().upper()
+    if not separator or not city or "," in city or not re.fullmatch(r"[A-Z]{2}", state):
+        return ""
+    return f"{city}, {state}"
+
+
+async def posting_location(row):
+    text = " ".join((await row.inner_text(timeout=2_000)).split())
+    text = re.sub(r"^Location\s+|\s+(?:Edit|Set location)$", "", text, flags=re.IGNORECASE)
+    return normalize_location(text)
+
+
+def matches_location(observed, expected):
+    return bool(observed and observed.casefold() == expected.casefold())
+
+
+async def check_posting_location(scope, expected):
+    row = await visible_control(scope.get_by_test_id(POST_LOCATION_FIELD).filter(visible=True), "listing location")
+    location = await posting_location(row)
+    if not matches_location(location, expected):
+        displayed = f"shows {location}" if location else "has no confirmed city"
+        raise OfferUpPageError(f"OfferUp {displayed}. Set Location to {expected} in the posting form.")
+
+
+def location_suggestion(location, zip_code):
+    city, state = location.rsplit(", ", 1)
+    name = r"\s+".join(re.escape(word) for word in city.split())
+    postal = re.escape(zip_code) if zip_code else r"[0-9]{5}(?:-[0-9]{4})?"
+    suffix = rf"{postal}|USA?|United States(?: of America)?"
+    return re.compile(rf"^\s*(?:{postal}[,\s]+)?{name}[,\s]+{state}(?:[,\s]+(?:{suffix}))*\s*$", re.IGNORECASE)
+
+
+async def apply_posting_location(page, scope, location, zip_code):
+    from playwright.async_api import Error as PlaywrightError, expect
+
+    row = await visible_control(scope.get_by_test_id(POST_LOCATION_FIELD).filter(visible=True), "listing location")
+    if matches_location(await posting_location(row), location):
+        return
+    edit = await visible_control(row.get_by_role("button", name=re.compile(r"^(Edit|Set location)$", re.IGNORECASE)),
+                                 "location editor")
+    picker = page.get_by_role("dialog", name="Set my location", exact=True).filter(visible=True)
+    try:
+        await edit.click(timeout=3_000)
+        search = picker.get_by_role("combobox", name="Search by city, state, or zip code", exact=True)
+        await search.fill(zip_code or location, timeout=4_000)
+        option = picker.get_by_role("option", name=location_suggestion(location, zip_code)).filter(visible=True)
+        await option.first.wait_for(timeout=5_000)
+        if await option.count() != 1:
+            raise OfferUpPageError(f"OfferUp shows several matches for {location}. Choose one in the viewer or enter a ZIP code.",
+                                   "location_ambiguous")
+        await option.click(timeout=3_000)
+        await expect(search).to_have_value(re.compile(rf"^{re.escape(location)}$", re.IGNORECASE), timeout=5_000)
+        await picker.get_by_role("button", name="Apply", exact=True).click(timeout=5_000)
+        await picker.wait_for(state="hidden", timeout=4_000)
+    except (PlaywrightError, AssertionError):
+        raise OfferUpPageError(f"OfferUp could not apply {location}. Check the location picker and try a ZIP code "
+                               "or select the location in the viewer.", "location_unverified") from None
+    await check_posting_location(scope, location)
+
+
+async def prepare_listing(page, values, labels, photos, location, zip_code=""):
     from playwright.async_api import Error as PlaywrightError
 
+    location = normalize_location(location)
+    if not location or (zip_code and not ZIP_CODE.fullmatch(zip_code)):
+        raise OfferUpPageError("Enter the listing city and state and, optionally, a five-digit ZIP code.")
     await check_upload_failure(page)
     form = await posting_form(page, labels)
     scope = await photo_scope(page, form)
@@ -259,6 +328,7 @@ async def prepare_listing(page, values, labels, photos):
             await check_price(control, values[key])
         elif await control.input_value() != values[key]:
             raise OfferUpPageError(f"The {key} field did not keep its approved value.")
+    await apply_posting_location(page, scope, location, zip_code)
     set_files, multiple = await photo_target(page, scope, labels.get("photos"))
     if len(files) > 1 and not multiple:
         raise OfferUpPageError(
@@ -270,9 +340,11 @@ async def prepare_listing(page, values, labels, photos):
         raise OfferUpPageError("OfferUp’s photo control could not accept the approved files. Check the form and try again.",
                                "photo_selection_failed") from None
     await wait_for_photos(page, scope, len(files))
+    await check_posting_location(scope, location)
+    return location
 
 
-async def check_post_button(page, values, labels, photo_count):
+async def check_post_button(page, values, labels, photo_count, location):
     await check_upload_failure(page)
     form = await posting_form(page, labels)
     for key, field in (await listing_controls(form, labels)).items():
@@ -281,6 +353,7 @@ async def check_post_button(page, values, labels, photo_count):
         elif await field.input_value(timeout=2_000) != values[key]:
             raise OfferUpPageError(f"The OfferUp {key} differs from the approved draft. Fill the approved fields again.")
     scope = await photo_scope(page, form)
+    await check_posting_location(scope, location)
     button = scope.get_by_role("button", name=POST_ITEM).filter(visible=True)
     displayed = await visible_photo_counts(scope)
     if len(displayed) != 1 or int(displayed[0]) != photo_count or photo_count < 1:
@@ -308,13 +381,16 @@ async def post_result(page):
         await asyncio.gather(*checks, return_exceptions=True)
 
 
-async def submit_listing(page, values, labels, photo_count):
+async def submit_listing(page, values, labels, photo_count, location):
     from playwright.async_api import Error as PlaywrightError
 
     try:
         if listing_identity(page.url):
             raise OfferUpPageError("The viewer is already on an OfferUp listing. Verify that listing first.")
-        button = await check_post_button(page, values, labels, photo_count)
+        location = normalize_location(location)
+        if not location:
+            raise OfferUpPageError("Prepare the draft with its listing city and state before posting.")
+        button = await check_post_button(page, values, labels, photo_count, location)
     except OfferUpPageError as error:
         raise OfferUpPageError(str(error), "post_not_attempted") from None
     except PlaywrightError:

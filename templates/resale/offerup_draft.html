@@ -17,7 +17,7 @@
   {% if can_post %}
   <form method="post" action="{% url 'post_offerup_draft' draft.pk %}" class="flow">
     {% csrf_token %}
-    <label><input type="checkbox" name="confirm_post" value="yes" required> I reviewed the filled fields, photos, category, condition, and location in OfferUp.</label>
+    <label><input type="checkbox" name="confirm_post" value="yes" required> I reviewed the listing in OfferUp, including its location in {{ prepared_location }}.</label>
     <div><button class="primary">Post on OfferUp</button></div>
   </form>
   {% endif %}

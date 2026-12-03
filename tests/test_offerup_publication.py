@@ -17,6 +17,7 @@ from tests.test_workflow import priced, reviewed
 
 PROFILE = "https://offerup.com/p/123"
 ITEM_URL = "https://offerup.com/item/detail/0243d320-9a18-4cc4-ba7a-77bf80b5bb29"
+POSTING_CITY = "Auburn, WA"
 
 
 def test_offerup_form_preparer_and_readback_against_controlled_page():
@@ -40,6 +41,7 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                   <label for="photos" style="display:block;width:50px;height:20px;background:grey"></label>
                   <input type="file" id="photos" hidden
                          onchange="document.getElementById('photo-count').textContent = this.files.length + ' / 12 Photos'">
+                  <div data-testid="PostItemForm.LocationField"><label>Location</label><p>Auburn, WA</p></div>
                   <button hidden>Post item</button><button>Continue</button>
                 </form>
               </div>
@@ -72,7 +74,7 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             await prepare_listing(page, {"title": "Approved title", "description": "Approved copy", "price": "125.00"},
                                   {"title": "Title", "description": "Placeholder: Describe your item", "price": "Price",
                                    "photos": "Photo file input"},
-                                  [{"name": "sample.jpg", "buffer": "AQID"}])
+                                  [{"name": "sample.jpg", "buffer": "AQID"}], POSTING_CITY)
             assert await page.locator("#photos").evaluate("(input) => input.files.length") == 1
             assert await page.locator("#background-title").input_value() == ""
             assert await page.get_by_label("Price").input_value() == "$125.00"
@@ -88,9 +90,9 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             values = {"title": "Approved title", "description": "Approved copy", "price": "125.00"}
             files = [{"name": "approved-1.jpg", "buffer": "AQID"}, {"name": "approved-2.jpg", "buffer": "BAUG"}]
             with pytest.raises(OfferUpPageError, match="one visible description field for “Old description”"):
-                await prepare_listing(page, values, {**fields, "description": "Old description"}, files)
+                await prepare_listing(page, values, {**fields, "description": "Old description"}, files, POSTING_CITY)
             assert await page.locator("#photo-count").inner_text() == "0 / 12 Photos"
-            await prepare_listing(page, values, fields, files)
+            await prepare_listing(page, values, fields, files, POSTING_CITY)
             assert await page.locator("#photos").evaluate("input => [...input.files].map(file => file.name)") == [
                 "approved-1.jpg", "approved-2.jpg",
             ]
@@ -103,20 +105,20 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                 </form>
             `)""")
             with pytest.raises(OfferUpPageError, match="More than one OfferUp form matches"):
-                await prepare_listing(page, values, fields, files)
+                await prepare_listing(page, values, fields, files, POSTING_CITY)
             await page.locator("#second-form").evaluate("form => form.remove()")
             await page.locator("#videos").evaluate("input => input.accept = 'image/*'")
             with pytest.raises(OfferUpPageError, match="More than one OfferUp upload field matches"):
-                await prepare_listing(page, values, fields, files)
+                await prepare_listing(page, values, fields, files, POSTING_CITY)
             await page.locator("#photos").evaluate("input => { input.multiple = false; input.ariaLabel = 'Photos'; }")
             with pytest.raises(OfferUpPageError, match="accepts one photo at a time"):
-                await prepare_listing(page, values, {**fields, "photos": "Photos"}, files)
-            await prepare_listing(page, values, {**fields, "photos": "Photos"}, files[:1])
+                await prepare_listing(page, values, {**fields, "photos": "Photos"}, files, POSTING_CITY)
+            await prepare_listing(page, values, {**fields, "photos": "Photos"}, files[:1], POSTING_CITY)
             assert await page.locator("#photos").evaluate("input => input.files.length") == 1
             assert not posts
             await page.goto(ITEM_URL)
             with pytest.raises(OfferUpPageError, match="Open the posting form in the OfferUp viewer"):
-                await prepare_listing(page, values, fields, files)
+                await prepare_listing(page, values, fields, files, POSTING_CITY)
             assert (await verify_listing(page, PROFILE, "Approved title", "125", "Seller", "Listing price"))["url"] == ITEM_URL
             with pytest.raises(OfferUpPageError, match="seller"):
                 await verify_listing(page, "https://offerup.com/p/456", "Approved title", "125", "Seller", "Listing price")
@@ -157,10 +159,42 @@ def test_offerup_chooser_and_confirmed_submit(monkeypatch):
                   <label>Title <input name="title"></label>
                   <label>Description (Optional) <textarea name="description"></textarea></label>
                   <label>Price <input name="price" onblur="formatPrice(this)"></label>
+                  <div data-testid="PostItemForm.LocationField">
+                    <label>Location</label><p id="listing-city">Bellevue, WA</p>
+                    <button type="button" onclick="openLocation()">Edit</button>
+                    <input type="hidden" id="submitted-location" name="location" value="Bellevue, WA">
+                  </div>
                 </form>
                 <button form="post" type="submit">Post item</button>
               </div>
+              <dialog id="location-picker" aria-label="Set my location">
+                <input id="location-search" role="combobox" aria-label="Search by city, state, or zip code"
+                       oninput="showLocations(this.value)">
+                <div id="location-options" role="listbox" hidden>
+                  <button type="button" role="option" onclick="selectLocation('Bellevue, WA')">Bellevue, WA</button>
+                  <button type="button" role="option" onclick="selectLocation('Auburn, WA')">98002 Auburn, WA</button>
+                  <button type="button" role="option" onclick="selectLocation('Bonney Lake, WA')">Bonney Lake WA, USA</button>
+                </div>
+                <button type="button" onclick="applyLocation()">Apply</button>
+              </dialog>
               <script>
+                function openLocation() {
+                  document.querySelector('#location-picker').showModal();
+                }
+                function showLocations(query) {
+                  window.lastLocationQuery = query;
+                  document.querySelector('#location-options').hidden = false;
+                }
+                function selectLocation(location) {
+                  document.querySelector('#location-search').value = location;
+                  document.querySelector('#location-options').hidden = true;
+                }
+                function applyLocation() {
+                  const location = document.querySelector('#location-search').value;
+                  document.querySelector('#listing-city').textContent = location;
+                  document.querySelector('#submitted-location').value = location;
+                  document.querySelector('#location-picker').close();
+                }
                 function formatPrice(input) {
                   const amount = Number(input.value.replace(/[$,]/g, ''));
                   input.value = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'}).format(amount);
@@ -203,7 +237,7 @@ def test_offerup_chooser_and_confirmed_submit(monkeypatch):
             viewer = Viewer(context, page, None, PROFILE)
             viewer.verified = True
             price = page.get_by_label("Price")
-            data = {"values": values, "labels": labels, "photos": photos}
+            data = {"values": values, "labels": labels, "photos": photos, "location": POSTING_CITY, "location_zip": "98002"}
             await price.evaluate("node => node.onblur = () => { node.value = '$50.00'; }")
             with pytest.raises(OfferUpPageError, match=r"OfferUp shows \$50\.00"):
                 await viewer.command("prepare", data)
@@ -214,24 +248,30 @@ def test_offerup_chooser_and_confirmed_submit(monkeypatch):
                 await viewer.command("prepare", data)
             assert not_confirmed.value.code == "photo_count_unverified"
             assert uploads == [b"\x01\x02\x03"] and not submissions and viewer.prepared is None
+            assert await page.evaluate("window.lastLocationQuery") == "98002"
+            assert await page.locator("#listing-city").inner_text() == POSTING_CITY
             assert await page.get_by_text("0 / 12 Photos", exact=True).is_visible()
             await page.reload()
             upload_status = 201
             uploads.clear()
-            token = (await viewer.command("prepare", data))["token"]
+            location = "Bonney Lake, WA"
+            prepared = await viewer.command("prepare", {**data, "location": location, "location_zip": ""})
+            token = prepared["token"]
+            assert prepared["location"] == location and await page.evaluate("window.lastLocationQuery") == location
+            assert await page.locator("#listing-city").inner_text() == location
             assert await price.input_value() == "$1,125.50"
             assert await page.get_by_text("1 / 12 Photos", exact=True).is_visible()
             assert await page.locator("#unused").evaluate("input => input.files.length") == 0
             assert uploads == [b"\x01\x02\x03"]
             assert not submissions
             with pytest.raises(OfferUpPageError, match="already shows photos"):
-                await prepare_listing(page, values, labels, photos)
+                await prepare_listing(page, values, labels, photos, location)
             with pytest.raises(OfferUpPageError, match="approved photo count") as excluded:
-                await submit_listing(page, values, labels, 2)
+                await submit_listing(page, values, labels, 2, location)
             assert excluded.value.code == "post_not_attempted" and not submissions
             await page.get_by_label("Title").fill("Changed title")
             with pytest.raises(OfferUpPageError, match="differs from the approved draft"):
-                await submit_listing(page, values, labels, 1)
+                await submit_listing(page, values, labels, 1, location)
             assert not submissions
             await page.get_by_label("Title").fill(values["title"])
             await price.fill("1125.05")
@@ -240,6 +280,12 @@ def test_offerup_chooser_and_confirmed_submit(monkeypatch):
             assert await price.input_value() == "$1,125.05" and not submissions
             await price.fill(values["price"])
             await price.blur()
+            city = page.locator("#listing-city")
+            await city.evaluate("node => node.textContent = 'Bellevue, WA'")
+            with pytest.raises(OfferUpPageError, match="OfferUp shows Bellevue, WA") as wrong_city:
+                await viewer.command("publish", {"token": token})
+            assert wrong_city.value.code == "post_not_attempted" and not submissions
+            await city.evaluate("(node, location) => node.textContent = location", location)
             signed_in_id = 456
             with pytest.raises(OfferUpPageError, match="signed-in OfferUp seller changed"):
                 await viewer.command("publish", {"token": token})
@@ -250,6 +296,7 @@ def test_offerup_chooser_and_confirmed_submit(monkeypatch):
             with pytest.raises(OfferUpPageError, match="Fill the approved draft"):
                 await viewer.command("publish", {"token": token})
             assert len(submissions) == 1 and "title=Approved+title" in submissions[0]
+            assert "location=Bonney+Lake%2C+WA" in submissions[0]
             await browser.close()
 
     asyncio.run(test())
@@ -269,6 +316,7 @@ def test_offerup_reports_photo_failure_even_with_thumbnails_shown(blocked, monke
           <label>Title <input value="Approved title"></label>
           <label for="description">Description</label><textarea id="description">Approved copy</textarea>
           <label>Price <input value="$100"></label>
+          <div data-testid="PostItemForm.LocationField"><label>Location</label><p>Auburn, WA</p></div>
           <button type="button" onclick="tryPosting()">Post item</button>
         </form>
       </dialog>
@@ -304,12 +352,12 @@ def test_offerup_reports_photo_failure_even_with_thumbnails_shown(blocked, monke
             values = {"title": "Approved title", "description": "Approved copy", "price": "100.00"}
             labels = {"title": "Title", "description": "Description", "price": "Price"}
             with pytest.raises(OfferUpPageError, match="some photos failed to upload") as failed:
-                await viewer.with_photo_transfer(submit_listing, values, labels, 3)
+                await viewer.with_photo_transfer(submit_listing, values, labels, 3, POSTING_CITY)
             assert failed.value.code == "post_unverified" and host in str(failed.value)
             expected = "was blocked by the Sell Hub viewer" if blocked else "returned HTTP 403"
             assert expected in str(failed.value) and "fixture-secret" not in str(failed.value)
             with pytest.raises(OfferUpPageError, match="some photos failed") as already_failed:
-                await submit_listing(page, values, labels, 3)
+                await submit_listing(page, values, labels, 3, POSTING_CITY)
             assert already_failed.value.code == "post_not_attempted"
             await browser.close()
 
@@ -360,7 +408,7 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
         if action == "prepare":
             if prepare_error:
                 raise ViewerError("Fixture did not match a field label.")
-            return {"token": "viewer-preparation-token"}
+            return {"token": "viewer-preparation-token", "location": data["location"]}
         if action == "publish" and post_error:
             raise ViewerError("Fixture post diagnostic", code=post_error)
         return evidence
@@ -370,9 +418,13 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
     readback = {"seller_label": "Seller", "price_label": "Listing price"}
     assert owner_client.post(verify, readback).status_code == 302 and not calls
     prepare = reverse("prepare_offerup_draft", args=[draft.pk])
-    assert owner_client.post(prepare, {"title": "Title", "description": "Description", "price": "Price"}).status_code == 302
+    fields = {"title": "Title", "description": "Description", "price": "Price"}
+    assert owner_client.post(prepare, fields).status_code == 302 and not calls
+    assert owner_client.post(prepare, {**fields, "location": "Auburn, wa"}).status_code == 302
     assert calls[-1][1] == "prepare" and calls[-1][2]["labels"]["photos"] == ""
-    labels = {"title": "Title", "description": "Placeholder: Describe the item", "price": "Price", "photos": "Photos"}
+    assert calls[-1][2]["location"] == POSTING_CITY
+    labels = {**fields, "description": "Placeholder: Describe the item", "photos": "Photos",
+              "location": POSTING_CITY, "location_zip": "98002"}
     assert owner_client.post(prepare, labels).status_code == 302
     assert calls[-1][1] == "prepare" and calls[-1][2]["values"]["price"] == "125.00"
     assert len(calls[-1][2]["photos"]) == 1
@@ -399,6 +451,8 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
     retry = owner_client.get(draft_url)
     assert retry.context["form"]["description"].value() == labels["description"]
     assert retry.context["form"]["photos"].value() == labels["photos"]
+    assert retry.context["form"]["location"].value() == POSTING_CITY
+    assert retry.context["form"]["location_zip"].value() == "98002"
     assert not retry.context["can_post"]
     prepare_error = True
     owner_client.post(prepare, {**labels, "description": "A corrected label"})
@@ -428,6 +482,7 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
     listing = Listing.objects.get()
     operation = Operation.objects.get(kind="publish")
     assert operation.state == OperationState.VERIFIED and operation.listing == listing
+    assert operation.payload["location"] == POSTING_CITY
     assert listing.browser_account == account and listing.verification_source == "marketplace"
     assert listing.url == ITEM_URL and owner_client.post(verify, readback).status_code == 404
     item_page = owner_client.get(item_url).content

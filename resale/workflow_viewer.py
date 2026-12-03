@@ -64,7 +64,7 @@ def viewer_request(key, action, data=None):
             f"{settings.BROWSER_VIEWER_URL.rstrip('/')}/viewers/{key}/{action}", json=data or {},
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
             timeout=httpx.Timeout(
-                {"inbox": 52, "prepare": 28, "publish": 34, "readback": 28, "status": 28,
+                {"inbox": 52, "prepare": 42, "publish": 34, "readback": 28, "status": 28,
                  "sessionstatus": 4}.get(action, 16),
                 connect=3,
             ), trust_env=False,

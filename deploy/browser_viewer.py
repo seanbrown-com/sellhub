@@ -333,10 +333,13 @@ class Viewer:
             elif action == "prepare":
                 self.require_offerup_verification()
                 self.prepared = None
-                await self.with_photo_transfer(prepare_listing, data["values"], data["labels"], data["photos"])
+                location = await self.with_photo_transfer(
+                    prepare_listing, data["values"], data["labels"], data["photos"],
+                    data.get("location"), data.get("location_zip", ""),
+                )
                 token = secrets.token_urlsafe(24)
-                self.prepared = (token, self.page, data["values"], data["labels"], len(data["photos"]))
-                return {"token": token}
+                self.prepared = (token, self.page, data["values"], data["labels"], len(data["photos"]), location)
+                return {"token": token, "location": location}
             elif action == "publish":
                 if (not self.profile or not self.verified or not self.prepared
                         or self.prepared[:2] != (data.get("token"), self.page)):
@@ -522,7 +525,7 @@ def make_handler(service, loop, secret):
                 return
             future = asyncio.run_coroutine_threadsafe(service.request(*match.groups(), data), loop)
             try:
-                result = future.result(timeout={"inbox": 48, "prepare": 26, "publish": 32,
+                result = future.result(timeout={"inbox": 48, "prepare": 40, "publish": 32,
                                                 "readback": 26, "status": 26}.get(match[2], 14))
             except OfferUpPageError as error:
                 self.reply(409, {"error": str(error), "code": error.code})
