@@ -112,6 +112,13 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
 
     profile = "https://offerup.com/p/123"
     monkeypatch.setenv("OFFERUP_VIEWER_PROXY", "http://test-egress.invalid:3002")
+    # The cache can include a matching public user even when the session belongs to someone else.
+    cache = {
+        "ROOT_QUERY": {},
+        "User:123": {"__typename": "User", "id": 123},
+        "User:456": {"__typename": "User", "id": 456},
+        "User:999": {"__typename": "User", "id": 123},
+    }
 
     async def serve_profile(viewer, route):
         if route.request.url == profile:
@@ -124,7 +131,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 <main>
                   <h1>Account Settings</h1>
                   <nav aria-label="Account settings">
-                    <a href="/p/123" target="_blank" rel="noopener">View Public Profile</a>
+                    <button onclick="window.open('/p/123')">View Public Profile</button>
                   </nav>
                 </main>
             """)
@@ -135,7 +142,9 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
         if route.request.url != "https://offerup.com/":
             await route.abort()
             return
-        await route.fulfill(content_type="text/html", body="""
+        state = json.dumps({"props": {"pageProps": {"initialApolloState": cache}}})
+        await route.fulfill(content_type="text/html", body=(
+            f'<script id="__NEXT_DATA__" type="application/json">{state}</script>' + """
           <style>
             header { display: none; position: absolute; right: 16px; top: 16px; }
             @media (min-width: 1200px) { header { display: block; } }
@@ -151,7 +160,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
               <a href="/p/123" target="_blank" rel="noopener" hidden>View public profile</a>
             </nav>
           </header>
-        """)
+        """))
 
     async def exercise():
         async with playwright.async_playwright() as api:
@@ -166,7 +175,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 assert blocked.value.code == "viewer_verification_required"
                 menu = await viewer.page.get_by_role("button", name="Profile menu").bounding_box()
                 assert menu and menu["x"] >= 1200
-                with pytest.raises(ViewerError, match="Open Account Settings from your OfferUp profile menu"):
+                with pytest.raises(ViewerError, match="could not confirm the signed-in OfferUp account"):
                     await viewer.command("verify", {})
                 frame = await viewer.command("click", {"x": int(menu["x"]) + 1, "y": int(menu["y"]) + 1})
                 with Image.open(BytesIO(b64decode(frame["image"]))) as screenshot:
@@ -174,28 +183,33 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 with pytest.raises(ViewerError, match="within the browser"):
                     await viewer.command("click", {"x": 1440, "y": 16})
 
-                with pytest.raises(ViewerError, match="Open Account Settings from your OfferUp profile menu"):
+                with pytest.raises(ViewerError, match="could not confirm the signed-in OfferUp account"):
                     await viewer.command("verify", {})
                 assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
 
                 await viewer.page.get_by_role("link", name="Account settings", exact=True).click()
                 await viewer.page.wait_for_url("https://offerup.com/accounts/settings")
+                assert await viewer.page.get_by_role("button", name="View Public Profile", exact=True).count() == 1
+                cache["ROOT_QUERY"]["me"] = {"__ref": "User:123"}
                 assert (await viewer.command("verify", {}))["identity"] == profile
                 assert await service.request("test-seller", "sessionstatus", {}) == {"verified": True}
+                assert viewer.context.pages == [viewer.main_tab]
+                assert viewer.page.url == "https://offerup.com/accounts/settings"
 
-                option = viewer.page.get_by_role("link", name="View Public Profile", exact=True)
-                await option.evaluate("node => node.href = '/p/456'")
+                cache["ROOT_QUERY"]["me"] = {"__ref": "User:456"}
                 with pytest.raises(ViewerError, match="differs from the profile registered"):
                     await viewer.command("verify", {})
                 assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
-                await option.evaluate("node => node.href = 'https://example.com/p/123'")
-                with pytest.raises(ViewerError, match="could not read a public profile URL"):
+                cache["ROOT_QUERY"]["me"] = {"__ref": "User:999"}
+                with pytest.raises(ViewerError, match="could not confirm the signed-in OfferUp account"):
                     await viewer.command("verify", {})
 
                 await viewer.page.goto("https://offerup.com/accounts")
                 with pytest.raises(ViewerError, match="Sign in to OfferUp"):
                     await viewer.command("verify", {})
                 await viewer.command("home", {})
+                cache["ROOT_QUERY"]["me"] = {"__ref": "User:123"}
+                assert (await viewer.command("verify", {}))["identity"] == profile
                 await viewer.page.get_by_role("button", name="Profile menu").click()
 
                 option = viewer.page.get_by_text("View public profile", exact=True)
@@ -222,7 +236,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 assert (await viewer.command("verify", {}))["identity"] == profile
 
                 await viewer.main_tab.goto(profile)
-                with pytest.raises(ViewerError, match="Open OfferUp Account Settings"):
+                with pytest.raises(ViewerError, match="Return to OfferUp home or open Account Settings"):
                     await viewer.command("verify", {})
                 assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
                 await viewer.command("home", {})

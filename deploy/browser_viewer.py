@@ -14,7 +14,7 @@ from playwright.async_api import Error as PlaywrightError, async_playwright
 
 from .offerup_inbox import extract_inbox
 from .offerup_page import (
-    OfferUpPageError, listing_identity, pick_form_label, prepare_listing, verify_listing, verify_status,
+    OfferUpPageError, check_page, listing_identity, pick_form_label, prepare_listing, verify_listing, verify_status,
 )
 from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
 
@@ -74,16 +74,18 @@ class Viewer:
     def require_offerup_verification(self):
         if not self.profile or not self.verified:
             raise OfferUpPageError(
-                "Verify this browser first. Open OfferUp Account Settings and click Verify and save session in Sell Hub.",
+                "Verify this browser first. On OfferUp home or Account Settings, click Verify and save session in Sell Hub.",
                 "viewer_verification_required",
             )
 
     async def remember_tab(self, page):
         async with self.lock:
+            if page.is_closed():
+                return
             previous = self.new_tab
             if previous is self.page and not previous.is_closed():
                 await page.close()
-            elif not page.is_closed():
+            else:
                 self.new_tab = page
                 if previous and not previous.is_closed():
                     await previous.close()
@@ -100,6 +102,52 @@ class Viewer:
             raise ViewerError("That tab didn't load an OfferUp page.") from None
         self.page = target
 
+    async def read_offerup_account(self):
+        if time.monotonic() < self.resume_after:
+            raise ViewerError("Wait at least one minute after an OfferUp rate limit.")
+        self.read_only = True
+        page = None
+        try:
+            # Load the server-rendered account state with the current browser session.
+            # The page event handler runs after the viewer lock is released.
+            page = await self.context.new_page()
+            response = await page.goto(OFFERUP_HOME, wait_until="domcontentloaded", timeout=8_000)
+            await check_page(page, response)
+            if response is None or not response.ok or offerup_verification_surface(page.url) != "account menu":
+                raise ViewerError("OfferUp did not return its home page for account verification.")
+            profile_id = await page.evaluate("""() => {
+                const scripts = document.querySelectorAll('script#__NEXT_DATA__[type="application/json"]');
+                if (scripts.length !== 1) return '';
+                let data;
+                try {
+                    data = JSON.parse(scripts[0].textContent);
+                } catch {
+                    return '';
+                }
+                const state = data?.props?.pageProps?.initialApolloState;
+                const ref = state?.ROOT_QUERY?.me?.__ref;
+                if (typeof ref !== 'string' || !/^User:[0-9]{1,32}$/.test(ref)) return '';
+                const user = state[ref];
+                if (user?.__typename !== 'User') return '';
+                const id = Number.isSafeInteger(user.id) ? String(user.id) : user.id;
+                return typeof id === 'string' && `User:${id}` === ref ? id : '';
+            }""")
+            if not profile_id or offerup_verification_surface(page.url) != "account menu":
+                raise ViewerError("Sell Hub could not confirm the signed-in OfferUp account. Sign in and try again.")
+            return profile_identity(OFFERUP_HOME + "p/" + profile_id)
+        except PlaywrightError:
+            raise ViewerError("OfferUp did not finish loading for account verification. Try again.") from None
+        except OfferUpPageError as error:
+            if error.code == "site_rate_limit":
+                self.resume_after = time.monotonic() + 60
+            raise
+        finally:
+            try:
+                if page is not None:
+                    await page.close()
+            finally:
+                self.read_only = False
+
     async def verify_offerup(self):
         self.verified = False
         page = self.page
@@ -108,7 +156,7 @@ class Viewer:
         verification_url = page.url
         surface = offerup_verification_surface(verification_url) if not page.is_closed() else ""
         if not surface:
-            raise ViewerError("Open OfferUp Account Settings from your profile menu, then verify there.")
+            raise ViewerError("Return to OfferUp home or open Account Settings, then verify there.")
 
         signed_out = page.get_by_role("heading", name=re.compile(r"^Log in to access this page$", re.IGNORECASE))
         if await signed_out.filter(visible=True).count():
@@ -119,30 +167,22 @@ class Viewer:
         if not await option.count():
             option = page.get_by_role("menuitem", name=name).filter(visible=True)
         count = await option.count()
-        if not count:
-            login_name = re.compile(r"^(log|sign) in$", re.IGNORECASE)
-            login = page.get_by_role("button", name=login_name).or_(page.get_by_role("link", name=login_name))
-            if await login.filter(visible=True).count():
-                raise ViewerError("Sign in to OfferUp before verifying your browser session.")
-            if surface == "Account Settings":
-                raise ViewerError("Sell Hub could not find View Public Profile in OfferUp Account Settings.")
-            raise ViewerError("Open Account Settings from your OfferUp profile menu and verify there.")
-        if count != 1:
+        if count > 1:
             raise ViewerError("OfferUp shows multiple View Public Profile links. Close the account menu and try again.")
 
-        href = await option.get_attribute("href")
-        if not href:
+        href = await option.get_attribute("href") if count else None
+        if count and not href:
             links = option.locator("a[href]")
             if await links.count() == 1:
                 href = await links.get_attribute("href")
-        identity = profile_identity(urljoin(verification_url, href or ""))
+        identity = (profile_identity(urljoin(verification_url, href)) if href else await self.read_offerup_account())
         if not identity:
             raise ViewerError(f"Sell Hub could not read a public profile URL from OfferUp's {surface}.")
         if identity != self.profile:
             raise ViewerError("The signed-in OfferUp profile differs from the profile registered in Sell Hub.")
         storage = await self.context.storage_state()
         if page.is_closed() or page.url != verification_url:
-            raise ViewerError("The OfferUp page changed during verification. Return to Account Settings and try again.")
+            raise ViewerError("The OfferUp page changed during verification. Return to OfferUp home and try again.")
         self.verified = True
         return {"identity": identity, "storage": storage}
 
