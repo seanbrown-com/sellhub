@@ -5,7 +5,7 @@ import select
 import socket
 import socketserver
 
-from .viewer_policy import offerup_host
+from .viewer_policy import offerup_host, offerup_upload_host
 
 
 def public_addresses(host):
@@ -24,7 +24,8 @@ class Relay(socketserver.StreamRequestHandler):
     def handle(self):
         line = self.rfile.readline(4096)
         match = re.fullmatch(rb"CONNECT ([a-z0-9.-]{1,253}):443 HTTP/1\.[01]\r\n", line)
-        if not match or not offerup_host(match[1].decode()):
+        host = match[1].decode() if match else ""
+        if not host or (not offerup_host(host) and host != offerup_upload_host()):
             self.connection.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
             return
         for _ in range(24):
@@ -36,7 +37,7 @@ class Relay(socketserver.StreamRequestHandler):
         else:
             return
         try:
-            addresses = public_addresses(match[1].decode())
+            addresses = public_addresses(host)
         except OSError:
             self.connection.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
             return

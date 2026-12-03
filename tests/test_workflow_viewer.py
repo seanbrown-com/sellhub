@@ -8,6 +8,8 @@ import sys
 import time
 from base64 import b64decode
 from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -16,7 +18,7 @@ from django.urls import reverse
 from PIL import Image
 
 from deploy.browser_egress import public_addresses
-from deploy.viewer_policy import offerup_url, profile_identity
+from deploy.viewer_policy import offerup_upload_host, offerup_url, profile_identity
 from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, BrowserWorkflowSession
 from resale.workflow_sessions import storage_for
 
@@ -103,6 +105,52 @@ def test_offerup_origin_policy_rejects_account_lookalikes_and_private_destinatio
     ])
     with pytest.raises(OSError, match="Non-public"):
         public_addresses("offerup.com")
+
+
+def test_configured_offerup_upload_host_only_allows_scoped_photo_transfers(monkeypatch):
+    pytest.importorskip("playwright.async_api")
+    from deploy.browser_viewer import PhotoTransfer, Viewer
+
+    host = "photo-store.example.test"
+    url = f"https://{host}/asset?fixture-signature=secret"
+    monkeypatch.setenv("SELLHUB_OFFERUP_UPLOAD_HOST", f"https://{host}/asset")
+    assert not offerup_upload_host()
+    monkeypatch.setenv("SELLHUB_OFFERUP_UPLOAD_HOST", host)
+    assert offerup_upload_host() == host and not offerup_url(url)
+
+    async def exercise():
+        frame = SimpleNamespace(url="https://offerup.com/")
+        page = SimpleNamespace(main_frame=frame)
+        viewer = Viewer(Mock(), page, None, "https://offerup.com/p/123")
+        viewer.verified = True
+
+        async def allowed(target=url, method="PUT", headers=None, origin=frame, navigation=False):
+            request = SimpleNamespace(
+                url=target, method=method, frame=origin, is_navigation_request=lambda: navigation,
+                headers={"content-type": "image/jpeg"} if headers is None else headers,
+            )
+            route = SimpleNamespace(request=request, continue_=AsyncMock(), abort=AsyncMock())
+            await viewer.handle(route)
+            return route.continue_.await_count == 1
+
+        assert not await allowed()
+        viewer.photo_transfer = PhotoTransfer(page)
+        assert await allowed()
+        assert await allowed(method="OPTIONS", headers={"access-control-request-method": "PUT"})
+        assert not await allowed(method="GET")
+        assert not await allowed(method="POST")
+        assert not await allowed(headers={"content-type": "application/json"})
+        assert not await allowed(target=f"https://{host}.unlisted.test/asset")
+        assert not await allowed(target=f"http://{host}/asset")
+        assert not await allowed(navigation=True)
+        assert not await allowed(origin=SimpleNamespace(url="https://other.example.test/"))
+        viewer.read_only = True
+        assert not await allowed()
+        viewer.read_only = False
+        viewer.photo_transfer.until = time.monotonic() - 1
+        assert not await allowed()
+
+    asyncio.run(exercise())
 
 
 def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):

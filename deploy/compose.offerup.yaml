@@ -17,6 +17,7 @@ services:
   browser-viewer:
     environment:
       OFFERUP_VIEWER_PROXY: http://offerup-egress:3002
+      SELLHUB_OFFERUP_UPLOAD_HOST: ${SELLHUB_OFFERUP_UPLOAD_HOST:-}
     networks: [viewer_egress]
 
   offerup-egress:
@@ -24,6 +25,8 @@ services:
       context: .
       dockerfile: deploy/Dockerfile.browser
     command: ["python", "-m", "deploy.browser_egress"]
+    environment:
+      SELLHUB_OFFERUP_UPLOAD_HOST: ${SELLHUB_OFFERUP_UPLOAD_HOST:-}
     networks: [viewer_egress, web_egress]
     init: true
     read_only: true

@@ -251,6 +251,67 @@ def test_offerup_chooser_and_confirmed_submit(monkeypatch):
     asyncio.run(test())
 
 
+@pytest.mark.parametrize("blocked", [True, False])
+def test_offerup_reports_photo_failure_even_with_thumbnails_shown(blocked, monkeypatch):
+    api = pytest.importorskip("playwright.async_api")
+    from deploy.browser_viewer import Viewer
+
+    monkeypatch.delenv("SELLHUB_OFFERUP_UPLOAD_HOST", raising=False)
+    host = "media.example.test" if blocked else "upload.offerup.com"
+    form = """
+      <dialog open>
+        <form>
+          <p>3 / 12 Photos</p>
+          <label>Title <input value="Approved title"></label>
+          <label for="description">Description</label><textarea id="description">Approved copy</textarea>
+          <label>Price <input value="$100"></label>
+          <button type="button" onclick="tryPosting()">Post item</button>
+        </form>
+      </dialog>
+      <script>
+        async function tryPosting() {
+          try {
+            const response = await fetch('https://UPLOAD_HOST/photo?signature=fixture-secret', {
+              method: 'PUT', body: 'approved photo', headers: {'Content-Type': 'image/jpeg'},
+            });
+            if (response.ok) return;
+          } catch (_) {}
+          document.body.insertAdjacentHTML('beforeend', '<dialog open><h2>Upload failed</h2>' +
+            '<p>Some media failed to upload. Please try again.</p></dialog>');
+        }
+      </script>
+    """.replace("UPLOAD_HOST", host)
+
+    async def exercise():
+        async with api.async_playwright() as tools:
+            browser = await tools.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            context = await browser.new_context(offline=True, service_workers="block")
+            page = await context.new_page()
+            viewer = Viewer(context, page, None, PROFILE)
+            viewer.verified = True
+            await context.route("https://offerup.com/", lambda route: route.fulfill(content_type="text/html", body=form))
+            if blocked:
+                await context.route(f"https://{host}/**", viewer.handle)
+            else:
+                await context.route(f"https://{host}/**", lambda route: route.fulfill(status=403, headers={
+                    "access-control-allow-origin": "https://offerup.com",
+                }))
+            await page.goto("https://offerup.com/")
+            values = {"title": "Approved title", "description": "Approved copy", "price": "100.00"}
+            labels = {"title": "Title", "description": "Description", "price": "Price"}
+            with pytest.raises(OfferUpPageError, match="some photos failed to upload") as failed:
+                await viewer.with_photo_transfer(submit_listing, values, labels, 3)
+            assert failed.value.code == "post_unverified" and host in str(failed.value)
+            expected = "was blocked by the Sell Hub viewer" if blocked else "returned HTTP 403"
+            assert expected in str(failed.value) and "fixture-secret" not in str(failed.value)
+            with pytest.raises(OfferUpPageError, match="some photos failed") as already_failed:
+                await submit_listing(page, values, labels, 3)
+            assert already_failed.value.code == "post_not_attempted"
+            await browser.close()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("sold_during_post", [False, True])
 def test_offerup_registration_requires_approved_draft_and_provider_evidence(

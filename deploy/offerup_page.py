@@ -1,4 +1,5 @@
 """Constrained controls for the OfferUp pilot's owner-opened posting form."""
+import asyncio
 import re
 from base64 import b64decode
 from decimal import Decimal
@@ -20,6 +21,8 @@ ADD_PHOTOS = re.compile(r"^Add photos?$", re.IGNORECASE)
 POST_ITEM = re.compile(r"^Post item$", re.IGNORECASE)
 USD_PRICE = re.compile(r"\$?\s*(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)")
 PHOTO_CONFIRM_TIMEOUT = 10_000
+UPLOAD_FAILURE = re.compile(r"^Some media failed to upload(?:\. Please try again)?\.?$", re.IGNORECASE)
+UPLOAD_ERROR_MESSAGE = "OfferUp reported that some photos failed to upload. Review the photo error in the viewer."
 
 
 class OfferUpPageError(Exception):
@@ -172,7 +175,16 @@ async def visible_photo_counts(scope):
     return PHOTO_COUNT.findall(await scope.inner_text(timeout=3_000))
 
 
-async def wait_for_photos(scope, expected):
+def upload_failure(page):
+    return page.get_by_text(UPLOAD_FAILURE).filter(visible=True).first
+
+
+async def check_upload_failure(page):
+    if await upload_failure(page).is_visible():
+        raise OfferUpPageError(UPLOAD_ERROR_MESSAGE, "photo_upload_failed")
+
+
+async def wait_for_photos(page, scope, expected):
     from playwright.async_api import expect
 
     counter = re.compile(rf"\b{expected}\s*/\s*\d+\s+photos?\b", re.IGNORECASE)
@@ -180,7 +192,9 @@ async def wait_for_photos(scope, expected):
     try:
         await expect(scope).to_contain_text(counter, use_inner_text=True, timeout=PHOTO_CONFIRM_TIMEOUT)
     except AssertionError:
+        await check_upload_failure(page)
         raise OfferUpPageError(message, "photo_count_unverified") from None
+    await check_upload_failure(page)
     if await visible_photo_counts(scope) != [str(expected)]:
         raise OfferUpPageError(message, "photo_count_unverified")
 
@@ -205,6 +219,7 @@ async def check_price(control, approved):
 async def prepare_listing(page, values, labels, photos):
     from playwright.async_api import Error as PlaywrightError
 
+    await check_upload_failure(page)
     form = await posting_form(page, labels)
     scope = await photo_scope(page, form)
     controls = {}
@@ -235,10 +250,11 @@ async def prepare_listing(page, values, labels, photos):
     except PlaywrightError:
         raise OfferUpPageError("OfferUp’s photo control could not accept the approved files. Check the form and try again.",
                                "photo_selection_failed") from None
-    await wait_for_photos(scope, len(files))
+    await wait_for_photos(page, scope, len(files))
 
 
 async def check_post_button(page, values, labels, photo_count):
+    await check_upload_failure(page)
     form = await posting_form(page, labels)
     for key in FIELD_NAMES:
         field = await visible_control(listing_field(form, labels[key]), key)
@@ -257,6 +273,23 @@ async def check_post_button(page, values, labels, photo_count):
     return button
 
 
+async def post_result(page):
+    checks = (
+        asyncio.create_task(page.wait_for_url(lambda url: bool(listing_identity(url)),
+                                             wait_until="domcontentloaded", timeout=9_000)),
+        asyncio.create_task(upload_failure(page).wait_for(state="visible", timeout=9_000)),
+    )
+    try:
+        await asyncio.wait(checks, return_when=asyncio.FIRST_COMPLETED)
+        if await upload_failure(page).is_visible():
+            raise OfferUpPageError(UPLOAD_ERROR_MESSAGE, "post_unverified")
+        return listing_identity(page.url)
+    finally:
+        for check in checks:
+            check.cancel()
+        await asyncio.gather(*checks, return_exceptions=True)
+
+
 async def submit_listing(page, values, labels, photo_count):
     from playwright.async_api import Error as PlaywrightError
 
@@ -271,8 +304,7 @@ async def submit_listing(page, values, labels, photo_count):
                                "post_not_attempted") from None
     try:
         await button.click(timeout=5_000)
-        await page.wait_for_url(lambda url: bool(listing_identity(url)), wait_until="domcontentloaded", timeout=9_000)
-        remote_id = listing_identity(page.url)
+        remote_id = await post_result(page)
         if remote_id:
             return {"remote_id": remote_id, "url": OFFERUP_HOME + "item/detail/" + remote_id}
     except PlaywrightError:

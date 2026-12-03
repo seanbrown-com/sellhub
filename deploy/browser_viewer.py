@@ -18,7 +18,7 @@ from .offerup_page import (
     OfferUpPageError, check_page, listing_identity, pick_form_label, prepare_listing, submit_listing, verify_listing,
     verify_status,
 )
-from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
+from .viewer_policy import OFFERUP_HOME, https_hostname, offerup_upload_host, offerup_url, profile_identity
 
 DEMO_VIEWPORT = {"width": 800, "height": 480}
 OFFERUP_VIEWPORT = {"width": 1440, "height": 900}
@@ -28,6 +28,8 @@ IDENTITY_URL = DEMO_ORIGIN + "/viewer/seller"
 MAX_VIEWERS = 2
 IDLE_SECONDS = 180
 LIFETIME_SECONDS = 600
+PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp"}
+PHOTO_TRANSFER_SECONDS = 90
 KEYS = {"Tab", "Shift+Tab", "Enter", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft",
         "ArrowRight", "Home", "End", "Space"}
 SIGNIN = """<!doctype html><meta charset="utf-8"><title>Demo seller sign-in</title>
@@ -53,6 +55,42 @@ class ViewerError(Exception):
     pass
 
 
+def photo_request_matches(request, page):
+    if page is None or request.is_navigation_request():
+        return False
+    try:
+        if request.frame != page.main_frame or https_hostname(request.frame.url) not in {"offerup.com", "www.offerup.com"}:
+            return False
+    except PlaywrightError:
+        return False
+    if request.method == "OPTIONS":
+        return request.headers.get("access-control-request-method", "").upper() == "PUT"
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    return request.method == "PUT" and content_type in PHOTO_TYPES
+
+
+class PhotoTransfer:
+    def __init__(self, page):
+        self.page = page
+        self.until = time.monotonic() + PHOTO_TRANSFER_SECONDS
+        self.failures = {}
+
+    def record(self, request, reason):
+        host = https_hostname(request.url)
+        if host and photo_request_matches(request, self.page) and len(self.failures) < 4:
+            self.failures.setdefault(host, reason)
+
+    def response(self, response):
+        if response.status >= 400:
+            self.record(response.request, f"returned HTTP {response.status}")
+
+    def request_failed(self, request):
+        self.record(request, "failed in the browser network")
+
+    def summary(self):
+        return " ".join(f"Photo transfer to {host} {reason}." for host, reason in self.failures.items())
+
+
 class Viewer:
     def __init__(self, context, page, cookie, profile):
         self.context = context
@@ -64,6 +102,7 @@ class Viewer:
         self.verified = False
         self.read_only = False
         self.prepared = None
+        self.photo_transfer = None
         self.resume_after = 0
         self.started = self.touched = time.monotonic()
         self.lock = asyncio.Lock()
@@ -195,6 +234,17 @@ class Viewer:
             if offerup_url(request.url) and (not self.read_only or request.method in {"GET", "HEAD", "OPTIONS"}):
                 await route.continue_()
             else:
+                transfer = self.photo_transfer
+                media_page = self.prepared[1] if self.prepared else None
+                if transfer and time.monotonic() < transfer.until:
+                    media_page = transfer.page
+                host = https_hostname(request.url)
+                if (host and host == offerup_upload_host() and self.verified and not self.read_only and not self.expired()
+                        and photo_request_matches(request, media_page)):
+                    await route.continue_()
+                    return
+                if transfer and time.monotonic() < transfer.until and not offerup_url(request.url):
+                    transfer.record(request, "was blocked by the Sell Hub viewer")
                 await route.abort()
         elif request.url == SIGNIN_URL and request.method == "GET":
             await route.fulfill(content_type="text/html; charset=utf-8", body=SIGNIN)
@@ -212,6 +262,23 @@ class Viewer:
                 await route.fulfill(status=403, content_type="text/html", body="<h1>Sign in first</h1>")
         else:
             await route.abort()
+
+    async def with_photo_transfer(self, callback, *args):
+        page = self.page
+        transfer = PhotoTransfer(page)
+        on_response, on_request_failed = transfer.response, transfer.request_failed
+        self.photo_transfer = transfer
+        page.on("response", on_response)
+        page.on("requestfailed", on_request_failed)
+        try:
+            return await callback(page, *args)
+        except OfferUpPageError as error:
+            if transfer.failures:
+                raise OfferUpPageError(f"{error} {transfer.summary()}", error.code) from None
+            raise
+        finally:
+            page.remove_listener("response", on_response)
+            page.remove_listener("requestfailed", on_request_failed)
 
     async def command(self, action, data):
         async with self.lock:
@@ -266,7 +333,7 @@ class Viewer:
             elif action == "prepare":
                 self.require_offerup_verification()
                 self.prepared = None
-                await prepare_listing(self.page, data["values"], data["labels"], data["photos"])
+                await self.with_photo_transfer(prepare_listing, data["values"], data["labels"], data["photos"])
                 token = secrets.token_urlsafe(24)
                 self.prepared = (token, self.page, data["values"], data["labels"], len(data["photos"]))
                 return {"token": token}
@@ -284,7 +351,7 @@ class Viewer:
                                            "post_not_attempted")
                 prepared, self.prepared = self.prepared, None
                 try:
-                    return await submit_listing(self.page, *prepared[2:])
+                    return await self.with_photo_transfer(submit_listing, *prepared[2:])
                 except OfferUpPageError as error:
                     if error.code == "post_not_attempted":
                         self.prepared = prepared
