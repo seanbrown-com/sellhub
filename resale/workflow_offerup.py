@@ -150,7 +150,7 @@ def prepare_offerup_draft(request, pk):
             "draft": pk, "account": account.pk, "profile": account.browser_session.remote_identity,
             "form": form.cleaned_data, "viewer": key, "token": result.get("token"),
         }
-        messages.success(request, "The approved fields were filled and photo files selected. Review them in OfferUp before posting.")
+        messages.success(request, "OfferUp shows the approved photo count. Review the filled fields and photos before posting.")
     except (ProviderError, ViewerError) as error:
         messages.error(request, str(error))
     return redirect("offerup_draft", pk=pk)

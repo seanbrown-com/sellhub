@@ -9,6 +9,7 @@
   {% if offerup %}
     {% if viewer_verified %}
     <p class="notice success" data-viewer-verification>This OfferUp browser is verified. Open the posting form to pick fields.</p>
+    {% if can_pick %}<p class="muted">To add your approved photos, use <strong>Fill approved fields and add photos</strong> on the Sell Hub listing preparation page.</p>{% endif %}
     {% else %}
     <p class="notice" data-viewer-verification>Verify this browser session to enable the picker. Sign in to OfferUp, then click <strong>Verify and save session</strong> here while on OfferUp home or <strong>Account Settings</strong>.</p>
     {% endif %}

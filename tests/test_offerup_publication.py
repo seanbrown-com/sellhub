@@ -31,12 +31,15 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             <main>
               <label>Title <input id="background-title"></label>
               <div role="dialog" aria-label="Post an item">
+                <p id="photo-count">0 / 12 Photos</p>
                 <form method="post">
                   <span id="title-caption">Title</span><input id="title" aria-labelledby="title-caption">
                   <textarea placeholder="Describe your item"></textarea>
                   <label>Price <input type="tel" oninput="this.value = '$' + this.value"></label>
                   <label for="photos" style="display:block;width:50px;height:20px;background:grey"></label>
-                  <input type="file" id="photos" hidden><button hidden>Post item</button><button>Continue</button>
+                  <input type="file" id="photos" hidden
+                         onchange="document.getElementById('photo-count').textContent = this.files.length + ' / 12 Photos'">
+                  <button hidden>Post item</button><button>Continue</button>
                 </form>
               </div>
             </main>
@@ -72,9 +75,9 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             assert await page.locator("#photos").evaluate("(input) => input.files.length") == 1
             assert await page.locator("#background-title").input_value() == ""
             assert await page.get_by_label("Price").input_value() == "$125.00"
+            await page.locator("#photos").set_input_files([])
 
             await page.locator("form").evaluate("""form => {
-                form.querySelector('label[for="photos"]').outerHTML = '<button type="button">Add photos</button>';
                 const input = form.querySelector('#photos');
                 input.accept = '.jpeg, image/png';
                 input.multiple = true;
@@ -88,6 +91,7 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                 "approved-1.jpg", "approved-2.jpg",
             ]
             assert await page.locator("#videos").evaluate("input => input.files.length") == 0
+            await page.locator("#photos").set_input_files([])
             await page.locator("main").evaluate("""main => main.insertAdjacentHTML('beforeend', `
                 <form id="second-form">
                   <label>Title <input></label><textarea placeholder="Describe your item"></textarea>
@@ -125,9 +129,11 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
     asyncio.run(test())
 
 
-def test_offerup_chooser_and_confirmed_submit():
+def test_offerup_chooser_and_confirmed_submit(monkeypatch):
     api = pytest.importorskip("playwright.async_api")
     from deploy.browser_viewer import Viewer
+
+    monkeypatch.setattr("deploy.offerup_page.PHOTO_CONFIRM_TIMEOUT", 2_000)
 
     async def test():
         async with api.async_playwright() as tools:
@@ -137,11 +143,13 @@ def test_offerup_chooser_and_confirmed_submit():
             submissions = []
             uploads = []
             signed_in_id = 123
+            upload_status = 201
             form = """
               <div role="dialog" aria-label="Post an item">
                 <form id="post" method="post" action="/post-test">
                   <p id="count">0 / 12 Photos</p>
                   <button type="button" onclick="selectPhotos()">Add photos</button>
+                  <input type="file" id="unused" accept="image/*" hidden>
                   <label>Title <input name="title"></label>
                   <label>Description (Optional) <textarea name="description"></textarea></label>
                   <label>Price <input name="price" onblur="formatPrice(this)"></label>
@@ -172,7 +180,7 @@ def test_offerup_chooser_and_confirmed_submit():
                 if handler.request.method == "POST" and handler.request.url.endswith("/photo-test"):
                     assert not viewer.read_only
                     uploads.append(handler.request.post_data_buffer)
-                    await handler.fulfill(status=201, body="Photo accepted by fixture")
+                    await handler.fulfill(status=upload_status)
                 elif handler.request.method == "POST":
                     submissions.append(handler.request.post_data)
                     await handler.fulfill(status=303, headers={"Location": ITEM_URL})
@@ -190,10 +198,26 @@ def test_offerup_chooser_and_confirmed_submit():
             photos = [{"name": "approved.jpg", "buffer": "AQID"}]
             viewer = Viewer(context, page, None, PROFILE)
             viewer.verified = True
-            token = (await viewer.command("prepare", {"values": values, "labels": labels, "photos": photos}))["token"]
             price = page.get_by_label("Price")
+            data = {"values": values, "labels": labels, "photos": photos}
+            await price.evaluate("node => node.onblur = () => { node.value = '$50.00'; }")
+            with pytest.raises(OfferUpPageError, match=r"OfferUp shows \$50\.00"):
+                await viewer.command("prepare", data)
+            assert not uploads and await page.locator("body > input[type=file]").count() == 0
+            await page.reload()
+            upload_status = 415
+            with pytest.raises(OfferUpPageError, match="did not show all approved photos") as not_confirmed:
+                await viewer.command("prepare", data)
+            assert not_confirmed.value.code == "photo_count_unverified"
+            assert uploads == [b"\x01\x02\x03"] and not submissions and viewer.prepared is None
+            assert await page.get_by_text("0 / 12 Photos", exact=True).is_visible()
+            await page.reload()
+            upload_status = 201
+            uploads.clear()
+            token = (await viewer.command("prepare", data))["token"]
             assert await price.input_value() == "$1,125.50"
-            await page.get_by_text("1 / 12 Photos", exact=True).wait_for(timeout=4_000)
+            assert await page.get_by_text("1 / 12 Photos", exact=True).is_visible()
+            assert await page.locator("#unused").evaluate("input => input.files.length") == 0
             assert uploads == [b"\x01\x02\x03"]
             assert not submissions
             with pytest.raises(OfferUpPageError, match="already shows photos"):

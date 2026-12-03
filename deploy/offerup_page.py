@@ -16,9 +16,10 @@ LISTING_INPUTS = 'input:is(:not([type]), [type="text"], [type="number"], [type="
 LISTING_FIELDS = f':is({LISTING_INPUTS}, textarea):enabled:not([readonly])'
 FIELD_NAMES = ("title", "description", "price")
 PHOTO_COUNT = re.compile(r"\b(\d+)\s*/\s*\d+\s+photos?\b", re.IGNORECASE)
-ADD_PHOTOS = re.compile(r"^Add photos$", re.IGNORECASE)
+ADD_PHOTOS = re.compile(r"^Add photos?$", re.IGNORECASE)
 POST_ITEM = re.compile(r"^Post item$", re.IGNORECASE)
 USD_PRICE = re.compile(r"\$?\s*(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)")
+PHOTO_CONFIRM_TIMEOUT = 10_000
 
 
 class OfferUpPageError(Exception):
@@ -66,7 +67,7 @@ async def posting_form(page, labels=None):
         raise OfferUpPageError("Open the OfferUp posting form first.")
 
     scopes = page.locator(POSTING_CONTAINERS).filter(visible=True)
-    photo_control = page.locator(PHOTO_FILE_INPUTS).or_(page.get_by_role("button", name=ADD_PHOTOS).filter(visible=True))
+    photo_control = page.locator(PHOTO_FILE_INPUTS).or_(add_photos_control(page))
     if labels is None:
         scopes = scopes.filter(has=page.locator("textarea:visible")).filter(has=photo_control)
         scopes = scopes.filter(has=page.locator(LISTING_INPUTS).filter(visible=True))
@@ -138,22 +139,50 @@ async def photo_input(form, label):
 async def photo_target(page, form, label):
     from playwright.async_api import Error as PlaywrightError
 
-    try:
-        upload = await photo_input(form, label)
-    except OfferUpPageError as error:
-        if error.code != "selector_missing":
-            raise
-        button = form.get_by_role("button", name=ADD_PHOTOS).filter(visible=True)
-        if await button.count() != 1 or await button.evaluate("node => node.type === 'submit' && Boolean(node.form)"):
-            raise
-        try:
-            async with page.expect_file_chooser(timeout=4_000) as event:
-                await button.click(timeout=4_000)
-            chooser = await event.value
-        except PlaywrightError:
-            raise OfferUpPageError("The Add photos button did not open a file chooser.", "selector_missing") from None
-        return chooser.set_files, chooser.is_multiple()
+    if not label or label == UNLABELED_PHOTO_INPUT or ADD_PHOTOS.fullmatch(label):
+        label = None
+        button = add_photos_control(form)
+        if await button.count() == 1 and not await button.evaluate("node => node.type === 'submit' && Boolean(node.form)"):
+            try:
+                async with page.expect_file_chooser(timeout=4_000) as event:
+                    await button.click(timeout=4_000)
+                chooser = await event.value
+                return chooser.set_files, chooser.is_multiple()
+            except PlaywrightError:
+                # Some layouts expose an input that can accept files directly.
+                pass
+    upload = await photo_input(form, label)
     return upload.set_input_files, await upload.get_attribute("multiple") is not None
+
+
+def add_photos_control(scope):
+    return scope.get_by_role("button", name=ADD_PHOTOS).or_(
+        scope.locator("label[for]").filter(has_text=ADD_PHOTOS),
+    ).filter(visible=True)
+
+
+async def photo_scope(page, form):
+    if form is page:
+        return page.locator("body")
+    dialog = form.locator("xpath=ancestor-or-self::*[self::dialog or @role='dialog'][1]")
+    return dialog if await dialog.count() == 1 else form
+
+
+async def visible_photo_counts(scope):
+    return PHOTO_COUNT.findall(await scope.inner_text(timeout=3_000))
+
+
+async def wait_for_photos(scope, expected):
+    from playwright.async_api import expect
+
+    counter = re.compile(rf"\b{expected}\s*/\s*\d+\s+photos?\b", re.IGNORECASE)
+    message = "OfferUp did not show all approved photos. Check the posting form for an upload error before trying again."
+    try:
+        await expect(scope).to_contain_text(counter, use_inner_text=True, timeout=PHOTO_CONFIRM_TIMEOUT)
+    except AssertionError:
+        raise OfferUpPageError(message, "photo_count_unverified") from None
+    if await visible_photo_counts(scope) != [str(expected)]:
+        raise OfferUpPageError(message, "photo_count_unverified")
 
 
 def parse_usd_price(value):
@@ -174,17 +203,20 @@ async def check_price(control, approved):
 
 
 async def prepare_listing(page, values, labels, photos):
+    from playwright.async_api import Error as PlaywrightError
+
     form = await posting_form(page, labels)
+    scope = await photo_scope(page, form)
     controls = {}
     for key in FIELD_NAMES:
         controls[key] = await visible_control(listing_field(form, labels[key]), key)
-    if any(int(count) for count in await visible_photo_counts(page, form)):
+    counts = await visible_photo_counts(scope)
+    if len(counts) != 1:
+        raise OfferUpPageError("Open the OfferUp posting form with its photo count visible before filling the approved draft.")
+    if int(counts[0]):
         raise OfferUpPageError("OfferUp already shows photos in this form. Clear them before filling the approved draft again.")
-    set_files, multiple = await photo_target(page, form, labels.get("photos"))
-    if len(photos) > 1 and not multiple:
-        raise OfferUpPageError(
-            "This OfferUp field accepts one photo at a time. Select one photo in the listing preview and try again."
-        )
+    if not photos:
+        raise OfferUpPageError("Select and approve at least one photo in the Sell Hub listing preview.")
     files = [{"name": photo["name"], "mimeType": "image/jpeg", "buffer": b64decode(photo["buffer"], validate=True)}
              for photo in photos]
     for key, control in controls.items():
@@ -193,12 +225,17 @@ async def prepare_listing(page, values, labels, photos):
             await check_price(control, values[key])
         elif await control.input_value() != values[key]:
             raise OfferUpPageError(f"The {key} field did not keep its approved value.")
-    await set_files(files, timeout=8_000)
-
-
-async def visible_photo_counts(page, form):
-    scope = page.locator("body") if form is page else form
-    return PHOTO_COUNT.findall(await scope.inner_text(timeout=3_000))
+    set_files, multiple = await photo_target(page, scope, labels.get("photos"))
+    if len(files) > 1 and not multiple:
+        raise OfferUpPageError(
+            "This OfferUp field accepts one photo at a time. Select one photo in the listing preview and try again."
+        )
+    try:
+        await set_files(files, timeout=8_000)
+    except PlaywrightError:
+        raise OfferUpPageError("OfferUp’s photo control could not accept the approved files. Check the form and try again.",
+                               "photo_selection_failed") from None
+    await wait_for_photos(scope, len(files))
 
 
 async def check_post_button(page, values, labels, photo_count):
@@ -209,13 +246,9 @@ async def check_post_button(page, values, labels, photo_count):
             await check_price(field, values[key])
         elif await field.input_value(timeout=2_000) != values[key]:
             raise OfferUpPageError(f"The OfferUp {key} differs from the approved draft. Fill the approved fields again.")
-    button = form.get_by_role("button", name=POST_ITEM).filter(visible=True)
-    if form is not page and not await button.count():
-        dialog = form.locator("xpath=ancestor::*[self::dialog or @role='dialog'][1]")
-        if await dialog.count() == 1:
-            form = dialog
-            button = form.get_by_role("button", name=POST_ITEM).filter(visible=True)
-    displayed = await visible_photo_counts(page, form)
+    scope = await photo_scope(page, form)
+    button = scope.get_by_role("button", name=POST_ITEM).filter(visible=True)
+    displayed = await visible_photo_counts(scope)
     if len(displayed) != 1 or int(displayed[0]) != photo_count or photo_count < 1:
         raise OfferUpPageError("Check that OfferUp shows the approved photo count before using Post on OfferUp.")
     button = await visible_control(button, "Post item")
