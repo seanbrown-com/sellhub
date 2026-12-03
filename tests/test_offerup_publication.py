@@ -25,14 +25,18 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             context = await browser.new_context(offline=True, service_workers="block")
             page = await context.new_page()
             form = """
-            <label>Title <input id="background-title"></label>
-            <form method="post">
-              <span id="title-caption">Title</span><input id="title" aria-labelledby="title-caption">
-              <textarea placeholder="Describe your item"></textarea>
-              <label>Price <input></label>
-              <label for="photos" style="display:block;width:50px;height:20px;background:grey"></label>
-              <input type="file" id="photos" hidden><button>POST ITEM</button>
-            </form>
+            <main>
+              <label>Title <input id="background-title"></label>
+              <div role="dialog" aria-label="Post an item">
+                <form method="post">
+                  <span id="title-caption">Title</span><input id="title" aria-labelledby="title-caption">
+                  <textarea placeholder="Describe your item"></textarea>
+                  <label>Price <input type="tel"></label>
+                  <label for="photos" style="display:block;width:50px;height:20px;background:grey"></label>
+                  <input type="file" id="photos" hidden><button hidden>Post item</button><button>Continue</button>
+                </form>
+              </div>
+            </main>
             """
             item = """<h1>Approved title</h1><p aria-label="Listing price">$125.00</p><a href="/p/123">Seller</a>
             <p aria-label="Availability">Archived</p>"""
@@ -80,6 +84,15 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                 "approved-1.jpg", "approved-2.jpg",
             ]
             assert await page.locator("#videos").evaluate("input => input.files.length") == 0
+            await page.locator("main").evaluate("""main => main.insertAdjacentHTML('beforeend', `
+                <form id="second-form">
+                  <label>Title <input></label><textarea placeholder="Describe your item"></textarea>
+                  <label>Price <input></label><input type="file" hidden>
+                </form>
+            `)""")
+            with pytest.raises(OfferUpPageError, match="More than one OfferUp form matches"):
+                await prepare_listing(page, values, fields, files)
+            await page.locator("#second-form").evaluate("form => form.remove()")
             await page.locator("#videos").evaluate("input => input.accept = 'image/*'")
             with pytest.raises(OfferUpPageError, match="More than one OfferUp upload field matches"):
                 await prepare_listing(page, values, fields, files)
@@ -90,6 +103,8 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             assert await page.locator("#photos").evaluate("input => input.files.length") == 1
             assert not posts
             await page.goto(ITEM_URL)
+            with pytest.raises(OfferUpPageError, match="Open the posting form in the OfferUp viewer"):
+                await prepare_listing(page, values, fields, files)
             assert (await verify_listing(page, PROFILE, "Approved title", "125", "Seller", "Listing price"))["url"] == ITEM_URL
             with pytest.raises(OfferUpPageError, match="seller"):
                 await verify_listing(page, "https://offerup.com/p/456", "Approved title", "125", "Seller", "Listing price")

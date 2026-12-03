@@ -6,7 +6,7 @@
 <section class="panel flow">
   {% if viewer_pk %}
   <p><a href="{% url 'interactive_viewer' viewer_pk %}" target="_blank" rel="noopener">Open OfferUp viewer</a></p>
-  <p>Open the posting form in the verified seller's viewer. Enter the exact labels for title, description, and price.</p>
+  <p>Click <strong>Post</strong> in the verified OfferUp viewer and leave the posting form open. Enter the exact labels for title, description, and price.</p>
   <form method="post" action="{% url 'prepare_offerup_draft' draft.pk %}" class="flow">
     {% csrf_token %}{{ form.as_p }}
     <div><button>Fill approved fields</button></div>

@@ -11,6 +11,10 @@ PLACEHOLDER_PREFIX = "Placeholder: "
 UNLABELED_PHOTO_INPUT = "Photo file input"
 PHOTO_FILE_INPUTS = 'input[type="file"]:enabled:not([webkitdirectory])'
 IMAGE_ACCEPT = '[accept*="image/" i], [accept*=".jpg" i], [accept*=".jpeg" i], [accept*=".png" i], [accept*=".webp" i]'
+POSTING_CONTAINERS = 'form, dialog, [role="form"], [role="dialog"], main, [role="main"]'
+LISTING_INPUTS = 'input:is(:not([type]), [type="text"], [type="number"], [type="tel"])'
+LISTING_FIELDS = f':is({LISTING_INPUTS}, textarea):enabled:not([readonly])'
+FIELD_NAMES = ("title", "description", "price")
 
 
 class OfferUpPageError(Exception):
@@ -52,13 +56,36 @@ async def visible_control(locator, label):
     return locator
 
 
-async def posting_form(page):
+async def posting_form(page, labels=None):
     await check_page(page)
     if not offerup_url(page.url) or urlsplit(page.url).hostname not in {"offerup.com", "www.offerup.com"}:
         raise OfferUpPageError("Open the OfferUp posting form first.")
-    button = await visible_control(page.get_by_role("button", name=re.compile(r"^Post item$", re.IGNORECASE)), "Post item")
-    form = button.locator("xpath=ancestor::*[self::form or self::dialog or @role='dialog'][1]")
-    return form if await form.count() == 1 else page
+
+    scopes = page.locator(POSTING_CONTAINERS).filter(visible=True)
+    if labels is None:
+        scopes = scopes.filter(has=page.locator("textarea:visible")).filter(has=page.locator(PHOTO_FILE_INPUTS))
+        scopes = scopes.filter(has=page.locator(LISTING_INPUTS).filter(visible=True))
+    else:
+        for key in FIELD_NAMES:
+            scopes = scopes.filter(has=listing_field(page, labels[key]))
+    # A dialog or main landmark can wrap the form. Match the innermost container.
+    scopes = scopes.filter(has_not=scopes)
+    count = await scopes.count()
+    if count == 1:
+        return scopes
+    if count > 1:
+        raise OfferUpPageError("More than one OfferUp form matches. Leave only the posting form open and try again.",
+                               "selector_ambiguous")
+
+    button = page.get_by_role("button", name=re.compile(r"^Post item$", re.IGNORECASE)).filter(visible=True)
+    if await button.count() == 1:
+        form = button.locator("xpath=ancestor::*[self::form or self::dialog or @role='dialog'][1]")
+        return form if await form.count() == 1 else page
+    raise OfferUpPageError(
+        "Open the posting form in the OfferUp viewer and leave it open. Check that the title, description, and price "
+        "fields are visible and their labels match the Sell Hub form.",
+        "selector_missing",
+    )
 
 
 def posting_input(form, label):
@@ -67,6 +94,10 @@ def posting_input(form, label):
     if label.startswith(PLACEHOLDER_PREFIX):
         return form.get_by_placeholder(label[len(PLACEHOLDER_PREFIX):], exact=True)
     return form.get_by_label(label, exact=True)
+
+
+def listing_field(form, label):
+    return posting_input(form, label).and_(form.locator(LISTING_FIELDS)).filter(visible=True)
 
 
 async def photo_input(form, label):
@@ -94,11 +125,10 @@ async def photo_input(form, label):
 
 
 async def prepare_listing(page, values, labels, photos):
-    form = await posting_form(page)
+    form = await posting_form(page, labels)
     controls = {}
-    for key in ("title", "description", "price"):
-        label = labels[key]
-        controls[key] = await visible_control(posting_input(form, label), key)
+    for key in FIELD_NAMES:
+        controls[key] = await visible_control(listing_field(form, labels[key]), key)
     upload = await photo_input(form, labels.get("photos"))
     if len(photos) > 1 and await upload.get_attribute("multiple") is None:
         raise OfferUpPageError(
@@ -172,7 +202,7 @@ async def pick_form_label(page, x, y):
             const matching = [...named].filter(node => node.getAttribute('aria-labelledby').split(/\\s+/).includes(labelId));
             if (matching.length === 1) control = matching[0];
         }
-        if (!control || !['text', 'number', 'file', 'textarea', 'select-one'].includes(control.type) ||
+        if (!control || !['text', 'number', 'tel', 'file', 'textarea', 'select-one'].includes(control.type) ||
             ['current-password', 'new-password', 'one-time-code', 'username'].includes(control.autocomplete)) {
             return null;
         }
