@@ -9,7 +9,7 @@
   {% if post_pending %}
   <p class="notice">An OfferUp post request is pending verification. Check your OfferUp listings before posting again.</p>
   {% else %}
-  <p>Click <strong>Post</strong> in the verified OfferUp viewer and leave the posting form open. Enter the exact labels for title, description, and price.</p>
+  <p>Leave the <strong>Post an item</strong> dialog open in the OfferUp viewer. From <strong>OfferUp home</strong>, click <strong>Post</strong> inside OfferUp to open it. Use <strong>Pick form label</strong> to update a field label.</p>
   <form method="post" action="{% url 'prepare_offerup_draft' draft.pk %}" class="flow">
     {% csrf_token %}{{ form.as_p }}
     <div><button>Fill approved fields and add photos</button></div>

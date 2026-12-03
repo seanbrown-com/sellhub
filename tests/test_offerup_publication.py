@@ -30,7 +30,8 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             form = """
             <main>
               <label>Title <input id="background-title"></label>
-              <div role="dialog" aria-label="Post an item">
+              <div role="dialog">
+                <h2>Post an item</h2>
                 <p id="photo-count">0 / 12 Photos</p>
                 <form method="post">
                   <span id="title-caption">Title</span><input id="title" aria-labelledby="title-caption">
@@ -86,6 +87,9 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
             fields = {"title": "Title", "description": "Placeholder: Describe your item", "price": "Price"}
             values = {"title": "Approved title", "description": "Approved copy", "price": "125.00"}
             files = [{"name": "approved-1.jpg", "buffer": "AQID"}, {"name": "approved-2.jpg", "buffer": "BAUG"}]
+            with pytest.raises(OfferUpPageError, match="one visible description field for “Old description”"):
+                await prepare_listing(page, values, {**fields, "description": "Old description"}, files)
+            assert await page.locator("#photo-count").inner_text() == "0 / 12 Photos"
             await prepare_listing(page, values, fields, files)
             assert await page.locator("#photos").evaluate("input => [...input.files].map(file => file.name)") == [
                 "approved-1.jpg", "approved-2.jpg",
@@ -349,10 +353,13 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
     calls = []
     evidence = {"url": "https://example.org/fake", "remote_id": "fake"}
     post_error = ""
+    prepare_error = False
 
     def viewer(key, action, data):
         calls.append((key, action, data))
         if action == "prepare":
+            if prepare_error:
+                raise ViewerError("Fixture did not match a field label.")
             return {"token": "viewer-preparation-token"}
         if action == "publish" and post_error:
             raise ViewerError("Fixture post diagnostic", code=post_error)
@@ -365,9 +372,8 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
     prepare = reverse("prepare_offerup_draft", args=[draft.pk])
     assert owner_client.post(prepare, {"title": "Title", "description": "Description", "price": "Price"}).status_code == 302
     assert calls[-1][1] == "prepare" and calls[-1][2]["labels"]["photos"] == ""
-    assert owner_client.post(prepare, {
-        "title": "Title", "description": "Description", "price": "Price", "photos": "Photos",
-    }).status_code == 302
+    labels = {"title": "Title", "description": "Placeholder: Describe the item", "price": "Price", "photos": "Photos"}
+    assert owner_client.post(prepare, labels).status_code == 302
     assert calls[-1][1] == "prepare" and calls[-1][2]["values"]["price"] == "125.00"
     assert len(calls[-1][2]["photos"]) == 1
     owner_client.post(verify, readback)
@@ -387,7 +393,19 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
     assert Operation.objects.get().state == OperationState.PENDING
     owner_client.post(clear_post, {"confirmed_absent": "yes", "attempt": Operation.objects.get().attempts})
     assert Operation.objects.get().state == OperationState.CANCELED
-    owner_client.post(prepare, {"title": "Title", "description": "Description", "price": "Price", "photos": "Photos"})
+    session = owner_client.session
+    session.pop("offerup_last_form")
+    session.save()
+    retry = owner_client.get(draft_url)
+    assert retry.context["form"]["description"].value() == labels["description"]
+    assert retry.context["form"]["photos"].value() == labels["photos"]
+    assert not retry.context["can_post"]
+    prepare_error = True
+    owner_client.post(prepare, {**labels, "description": "A corrected label"})
+    retry = owner_client.get(draft_url)
+    assert retry.context["form"]["description"].value() == "A corrected label" and not retry.context["can_post"]
+    prepare_error = False
+    owner_client.post(prepare, labels)
     post_error = ""
     evidence = {"url": ITEM_URL, "remote_id": ITEM_URL.split("/")[-1]}
     owner_client.post(publish, {"confirm_post": "yes"})

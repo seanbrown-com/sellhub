@@ -72,12 +72,16 @@ def checked_draft(draft, *, reconcile_post=False):
     return {"title": data["title"], "description": data["body"].replace("\r\n", "\n"), "price": str(price)}
 
 
-def prepared_for(request, draft, account):
-    prepared = request.session.get("offerup_prepared", {})
-    if (prepared.get("draft") == draft.pk and prepared.get("account") == account.pk
-            and prepared.get("profile") == account.browser_session.remote_identity):
-        return prepared
+def draft_session_data(request, key, draft, account):
+    data = request.session.get(key, {})
+    if (data.get("draft") == draft.pk and data.get("account") == account.pk
+            and data.get("profile") == account.browser_session.remote_identity):
+        return data
     return {}
+
+
+def prepared_for(request, draft, account):
+    return draft_session_data(request, "offerup_prepared", draft, account)
 
 
 def pending_post(draft):
@@ -110,9 +114,16 @@ def offerup_draft(request, pk):
     if saved.get("profile") != profile:
         saved = {}
     prepared = prepared_for(request, draft, account) if account else {}
-    posting = pending_post(draft)
+    submitted = draft_session_data(request, "offerup_last_form", draft, account) if account else {}
+    last_attempt = draft.item.operations.filter(key=f"{POST_KEY_PREFIX}{draft.pk}").first()
+    posting = last_attempt if last_attempt and last_attempt.state == OperationState.PENDING else None
+    attempted_form = None
+    if (last_attempt and account and last_attempt.browser_account_id == account.pk
+            and last_attempt.payload.get("profile") == profile):
+        attempted_form = last_attempt.payload.get("form")
+    initial_labels = submitted.get("form") or prepared.get("form") or attempted_form or saved.get("form")
     return render(request, "resale/offerup_draft.html", {
-        "draft": draft, "form": FormLabels(initial=saved.get("form")),
+        "draft": draft, "form": FormLabels(initial=initial_labels),
         "readback_form": ReadbackLabels(initial=saved.get("readback")),
         "prepared": bool(prepared), "post_pending": bool(posting),
         "post_attempt": posting.attempts if posting else None,
@@ -143,12 +154,16 @@ def prepare_offerup_draft(request, pk):
         if any(photo_id not in digests for photo_id in ids):
             raise ProviderError("The photos changed. Approve the OfferUp preview again.")
         photos = file_payloads(draft.item, ids, draft.snapshot.get("photo_manifest"), expected_digests=digests)
+        draft_form = {"draft": pk, "account": account.pk, "profile": account.browser_session.remote_identity,
+                      "form": form.cleaned_data}
+        request.session["offerup_last_form"] = draft_form
+        if prepared_for(request, draft, account):
+            request.session.pop("offerup_prepared", None)
         result = viewer_request(key, "prepare", {"values": values, "labels": form.cleaned_data, "photos": [
             {"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos
         ]})
         request.session["offerup_prepared"] = {
-            "draft": pk, "account": account.pk, "profile": account.browser_session.remote_identity,
-            "form": form.cleaned_data, "viewer": key, "token": result.get("token"),
+            **draft_form, "viewer": key, "token": result.get("token"),
         }
         messages.success(request, "OfferUp shows the approved photo count. Review the filled fields and photos before posting.")
     except (ProviderError, ViewerError) as error:
@@ -242,7 +257,7 @@ def clear_offerup_post(request, pk):
             posting.save(update_fields=["state", "message", "lease_until"])
             audit(item, "OfferUp post attempt cleared", actor=request.user, draft=pk)
         request.session.pop("offerup_prepared", None)
-        messages.success(request, "Post attempt cleared. Fill the approved draft to start another attempt.")
+        messages.success(request, "Post attempt cleared. Open a fresh Post an item dialog in the OfferUp viewer, then fill the approved draft.")
     except ProviderError as error:
         messages.error(request, str(error))
     return redirect("offerup_draft", pk=pk)

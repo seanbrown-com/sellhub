@@ -13,6 +13,7 @@ UNLABELED_PHOTO_INPUT = "Photo file input"
 PHOTO_FILE_INPUTS = 'input[type="file"]:enabled:not([webkitdirectory])'
 IMAGE_ACCEPT = '[accept*="image/" i], [accept*=".jpg" i], [accept*=".jpeg" i], [accept*=".png" i], [accept*=".webp" i]'
 POSTING_CONTAINERS = 'form, dialog, [role="form"], [role="dialog"], main, [role="main"]'
+POST_FORM_TITLE = re.compile(r"^Post an item$", re.IGNORECASE)
 LISTING_INPUTS = 'input:is(:not([type]), [type="text"], [type="number"], [type="tel"])'
 LISTING_FIELDS = f':is({LISTING_INPUTS}, textarea):enabled:not([readonly])'
 FIELD_NAMES = ("title", "description", "price")
@@ -89,13 +90,19 @@ async def posting_form(page, labels=None):
         raise OfferUpPageError("More than one OfferUp form matches. Leave only the posting form open and try again.",
                                "selector_ambiguous")
 
+    dialog = page.get_by_role("dialog", name=POST_FORM_TITLE).or_(
+        page.locator('dialog, [role="dialog"]').filter(has=page.get_by_text(POST_FORM_TITLE).filter(visible=True)),
+    ).filter(visible=True)
+    if await dialog.count() == 1:
+        return dialog
+
     button = page.get_by_role("button", name=POST_ITEM).filter(visible=True)
     if await button.count() == 1:
         form = button.locator("xpath=ancestor::*[self::form or self::dialog or @role='dialog'][1]")
         return form if await form.count() == 1 else page
     raise OfferUpPageError(
-        "Open the posting form in the OfferUp viewer and leave it open. Check that the title, description, and price "
-        "fields are visible and their labels match the Sell Hub form.",
+        "Open the posting form in the OfferUp viewer. Click Post on OfferUp home and leave the Post an item dialog "
+        "open in the selected viewer tab.",
         "selector_missing",
     )
 
@@ -113,6 +120,20 @@ def listing_field(form, label):
     if label == "Description":
         field = field.or_(form.get_by_label("Description (Optional)", exact=True))
     return field.and_(form.locator(LISTING_FIELDS)).filter(visible=True)
+
+
+async def listing_controls(form, labels):
+    controls = {}
+    for key in FIELD_NAMES:
+        control = listing_field(form, labels[key])
+        count = await control.count()
+        if count != 1:
+            raise OfferUpPageError(
+                f'Sell Hub needs one visible {key} field for “{labels[key]}”. Use Pick form label in the OfferUp viewer.',
+                "selector_ambiguous" if count > 1 else "selector_missing",
+            )
+        controls[key] = control
+    return controls
 
 
 async def photo_input(form, label):
@@ -222,9 +243,7 @@ async def prepare_listing(page, values, labels, photos):
     await check_upload_failure(page)
     form = await posting_form(page, labels)
     scope = await photo_scope(page, form)
-    controls = {}
-    for key in FIELD_NAMES:
-        controls[key] = await visible_control(listing_field(form, labels[key]), key)
+    controls = await listing_controls(form, labels)
     counts = await visible_photo_counts(scope)
     if len(counts) != 1:
         raise OfferUpPageError("Open the OfferUp posting form with its photo count visible before filling the approved draft.")
@@ -256,8 +275,7 @@ async def prepare_listing(page, values, labels, photos):
 async def check_post_button(page, values, labels, photo_count):
     await check_upload_failure(page)
     form = await posting_form(page, labels)
-    for key in FIELD_NAMES:
-        field = await visible_control(listing_field(form, labels[key]), key)
+    for key, field in (await listing_controls(form, labels)).items():
         if key == "price":
             await check_price(field, values[key])
         elif await field.input_value(timeout=2_000) != values[key]:
