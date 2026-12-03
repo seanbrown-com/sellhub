@@ -60,6 +60,14 @@ class Viewer:
         now = time.monotonic()
         return now - self.touched >= IDLE_SECONDS or now - self.started >= LIFETIME_SECONDS
 
+    def require_offerup_verification(self):
+        if not self.profile or not self.verified:
+            raise OfferUpPageError(
+                "Verify this browser first. On the OfferUp home page, open the account menu, leave View Public Profile "
+                "visible, and click Verify and save session in Sell Hub.",
+                "viewer_verification_required",
+            )
+
     async def remember_tab(self, page):
         async with self.lock:
             previous = self.new_tab
@@ -120,8 +128,7 @@ class Viewer:
                         or not viewport or not 0 <= x < viewport["width"] or not 0 <= y < viewport["height"]):
                     raise ViewerError("Choose a point within the browser.")
                 if action == "pick":
-                    if not self.profile or not self.verified:
-                        raise ViewerError("Verify the OfferUp session and open the posting form first.")
+                    self.require_offerup_verification()
                     return {"label": await pick_form_label(self.page, x, y)}
                 await self.page.mouse.click(x, y)
             elif action == "key":
@@ -159,8 +166,7 @@ class Viewer:
                     raise ViewerError("Choose a scroll direction.")
                 await self.page.mouse.wheel(0, amount)
             elif action == "prepare":
-                if not self.profile or not self.verified:
-                    raise ViewerError("Verify the OfferUp session before preparing a listing.")
+                self.require_offerup_verification()
                 self.read_only = True
                 try:
                     await prepare_listing(self.page, data["values"], data["labels"], data["photos"])
@@ -168,8 +174,7 @@ class Viewer:
                     self.read_only = False
                 return {}
             elif action in {"readback", "status", "showlisting"}:
-                if not self.profile or not self.verified:
-                    raise ViewerError("Verify the OfferUp session before reading a listing.")
+                self.require_offerup_verification()
                 if time.monotonic() < self.resume_after:
                     raise OfferUpPageError("Wait at least one minute after an OfferUp rate limit.", "site_rate_limit")
                 self.read_only = True
@@ -282,6 +287,10 @@ class ViewerService:
         viewer = self.viewers.get(key)
         if viewer is None:
             raise ViewerError("Open a new browser session.")
+        if action == "sessionstatus":
+            if viewer.expired():
+                raise ViewerError("This browser session expired.")
+            return {"verified": viewer.verified}
         if action == "close":
             async with self.lock:
                 if self.viewers.pop(key, None) is viewer:

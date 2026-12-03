@@ -64,7 +64,8 @@ def viewer_request(key, action, data=None):
             f"{settings.BROWSER_VIEWER_URL.rstrip('/')}/viewers/{key}/{action}", json=data or {},
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
             timeout=httpx.Timeout(
-                {"inbox": 52, "prepare": 28, "readback": 28, "status": 28}.get(action, 16), connect=3,
+                {"inbox": 52, "prepare": 28, "readback": 28, "status": 28, "sessionstatus": 4}.get(action, 16),
+                connect=3,
             ), trust_env=False,
         )
         result = response.json()
@@ -78,12 +79,23 @@ def viewer_request(key, action, data=None):
     return result
 
 
+def viewer_session_status(key):
+    try:
+        return viewer_request(key, "sessionstatus").get("verified") is True
+    except ViewerError:
+        return None
+
+
 @never_cache
 def interactive_viewer(request, pk):
     account = viewer_account(request, pk)
-    active = request.session.get("browser_viewer", {}).get("account") == account.pk
+    offerup = account.marketplace == Channel.OFFERUP
+    current = request.session.get("browser_viewer", {})
+    active = current.get("account") == account.pk and bool(current.get("id"))
+    verified = viewer_session_status(current["id"]) if offerup and active else None
     return render(request, "resale/interactive_viewer.html", {
-        "account": account, "active": active, "offerup": account.marketplace == Channel.OFFERUP,
+        "account": account, "active": active and (not offerup or verified is not None), "offerup": offerup,
+        "viewer_verified": verified, "viewer_needs_resume": offerup and active and verified is None,
         "can_pick": offerup_viewer_allowed(account, "publish"),
         "can_resume": account.marketplace == Channel.OFFERUP and BrowserWorkflowSession.objects.filter(
             account=account, expires_at__gt=timezone.now(),

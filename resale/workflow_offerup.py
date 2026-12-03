@@ -17,7 +17,7 @@ from .operations import refresh_item
 from .providers.base import ProviderError
 from .photo_manifest import file_payloads
 from .workflow_inventory import inventory_snapshot
-from .workflow_viewer import ViewerError, offerup_browser_enabled, offerup_viewer_allowed, viewer_request
+from .workflow_viewer import ViewerError, offerup_browser_enabled, offerup_viewer_allowed, viewer_request, viewer_session_status
 
 
 class FormLabels(forms.Form):
@@ -67,9 +67,12 @@ def checked_draft(draft):
 def offerup_draft(request, pk):
     draft = approved_offerup_draft(request, pk)
     try:
-        account, _ = active_offerup_connection(request)
+        account, key = active_offerup_connection(request)
     except ProviderError:
         account = None
+    else:
+        if not viewer_session_status(key):
+            account = None
     seller_accounts = []
     if not account and offerup_browser_enabled():
         registered = BrowserWorkflowAccount.objects.filter(

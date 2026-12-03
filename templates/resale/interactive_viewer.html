@@ -4,9 +4,17 @@
 <a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
 <div class="page-title"><div><h1>{% if offerup %}OfferUp browser{% else %}Interactive demo browser{% endif %}</h1><p class="muted">{{ account.label }}</p></div></div>
 <section class="panel flow">
+  {% if viewer_needs_resume %}<p class="notice">Reopen the OfferUp viewer to continue.</p>{% endif %}
   {% if active %}
   {% if offerup %}
-  <p>Sign in with your OfferUp email and complete any prompts yourself. To verify, leave the account menu open with <strong>View Public Profile</strong> visible on the main tab.</p>
+    {% if viewer_verified %}
+    <p class="notice success" data-viewer-verification>This OfferUp browser is verified. Open the posting form to pick fields.</p>
+    {% else %}
+    <p class="notice" data-viewer-verification>Verify this browser session to enable the picker. Sign in on the main tab and leave the account menu open with <strong>View Public Profile</strong> visible.</p>
+    {% endif %}
+  <form method="post" action="{% url 'save_viewer' account.pk %}">
+    {% csrf_token %}<button class="primary">Verify and save session</button>
+  </form>
   {% else %}<p>Click the seller field in the browser, send <code>demo-seller</code>, then click Sign in.</p>{% endif %}
   <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}">
     <div class="inline">
@@ -16,7 +24,7 @@
       <button type="button" data-viewer-full-size aria-controls="seller-preview" aria-pressed="false">Full size</button>
       {% endif %}
       <button type="button" data-viewer-back>Back</button>
-      {% if can_pick %}<button type="button" data-viewer-pick aria-controls="seller-preview" aria-pressed="false">Pick form label</button>{% endif %}
+      {% if can_pick %}<button type="button" data-viewer-pick aria-controls="seller-preview" aria-pressed="false"{% if not viewer_verified %} disabled{% endif %}>Pick form label</button>{% endif %}
       <button type="button" data-viewer-scroll="-400">Scroll up</button>
       <button type="button" data-viewer-scroll="400">Scroll down</button>
     </div>
@@ -30,9 +38,9 @@
       <div><button>Send text</button></div>
     </form>
   </div>
-  <form method="post" action="{% url 'save_viewer' account.pk %}">
+  {% if not offerup %}<form method="post" action="{% url 'save_viewer' account.pk %}">
     {% csrf_token %}<button class="primary">Verify and save session</button>
-  </form>
+  </form>{% endif %}
   <form method="post" action="{% url 'close_viewer' account.pk %}">
     {% csrf_token %}<button>Close browser</button>
   </form>

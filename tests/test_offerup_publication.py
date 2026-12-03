@@ -107,6 +107,10 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(owne
     session = owner_client.session
     session["browser_viewer"] = {"account": account.pk, "id": "private-viewer", "profile": PROFILE}
     session.save()
+    verified = False
+    monkeypatch.setattr("resale.workflow_offerup.viewer_session_status", lambda key: verified)
+    assert b"Fill approved fields" not in owner_client.get(draft_url).content
+    verified = True
     assert b"Fill approved fields" in owner_client.get(draft_url).content
     calls = []
     evidence = {"url": "https://example.org/fake", "remote_id": "fake"}

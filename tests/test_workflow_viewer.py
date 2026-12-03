@@ -108,6 +108,7 @@ def test_offerup_origin_policy_rejects_account_lookalikes_and_private_destinatio
 def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
     playwright = pytest.importorskip("playwright.async_api")
     from deploy.browser_viewer import Viewer, ViewerError, ViewerService
+    from deploy.offerup_page import OfferUpPageError
 
     profile = "https://offerup.com/p/123"
     monkeypatch.setenv("OFFERUP_VIEWER_PROXY", "http://test-egress.invalid:3002")
@@ -137,6 +138,10 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
             await service.request("test-seller", "start", {"profile": profile})
             try:
                 viewer = service.viewers["test-seller"]
+                assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
+                with pytest.raises(OfferUpPageError, match="Verify this browser first") as blocked:
+                    await viewer.command("pick", {"x": 10, "y": 10})
+                assert blocked.value.code == "viewer_verification_required"
                 menu = await viewer.page.get_by_role("button", name="Profile menu").bounding_box()
                 assert menu and menu["x"] >= 1200
                 with pytest.raises(ViewerError, match="View Public Profile"):
@@ -158,6 +163,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                     await viewer.command("verify", {})
                 await viewer.command("tab", {"name": "main"})
                 assert (await viewer.command("verify", {}))["identity"] == profile
+                assert await service.request("test-seller", "sessionstatus", {}) == {"verified": True}
             finally:
                 await service.request("test-seller", "close", {})
                 await browser.close()
@@ -181,24 +187,37 @@ def test_offerup_viewer_requires_current_attestation_and_matches_public_seller(o
     grant = BrowserPermissionAttestation.objects.create(account=account, action="publish", granted=True, recorded_by=owner)
     calls = []
     observed = "https://offerup.com/p/456"
+    runtime_verified = False
 
     def private_call(key, action, data=None):
+        nonlocal runtime_verified
         calls.append((action, data))
+        if action == "start":
+            runtime_verified = False
+        elif action == "verify":
+            runtime_verified = observed == profile
+        elif action == "sessionstatus":
+            return {"verified": runtime_verified}
         return {"identity": observed, "storage": {"cookies": [], "origins": []}}
 
     monkeypatch.setattr("resale.workflow_viewer.viewer_request", private_call)
     browser.post(open_url, {"profile": profile})
     assert calls[-1] == ("start", {"profile": profile})
+    root = reverse("interactive_viewer", args=[account.pk])
+    assert browser.get(root).context["viewer_verified"] is False
     save = reverse("save_viewer", args=[account.pk])
-    assert browser.post(save).url == reverse("interactive_viewer", args=[account.pk])
+    assert browser.post(save).url == root
     assert not BrowserWorkflowSession.objects.exists()
     observed = profile
     assert browser.post(save).url == reverse("interactive_viewer", args=[account.pk])
     assert BrowserWorkflowSession.objects.get(account=account).remote_identity == profile
+    assert b"This OfferUp browser is verified" in browser.get(root).content
     account.refresh_from_db()
     assert account.offerup_profile == profile
     browser.post(open_url, {"resume": "yes"})
     assert calls[-1] == ("start", {"profile": profile, "storage": {"cookies": [], "origins": []}})
+    resumed = browser.get(root)
+    assert resumed.context["viewer_verified"] is False and b"Verify this browser session to enable the picker" in resumed.content
     browser.post(open_url, {"profile": "https://offerup.com/p/456"})
     assert browser.session["browser_viewer"]["profile"] == profile
     BrowserPermissionAttestation.objects.create(account=account, action="publish", granted=False,

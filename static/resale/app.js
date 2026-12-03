@@ -123,6 +123,7 @@ if (browserControl) {
   let pending = false;
   let frameUrl;
   const picker = browserControl.querySelector("[data-viewer-pick]");
+  const verification = document.querySelector("[data-viewer-verification]");
   const preview = browserControl.querySelector("[data-viewer-preview]");
   const fullSize = browserControl.querySelector("[data-viewer-full-size]");
 
@@ -148,6 +149,12 @@ if (browserControl) {
       });
       if (!response.ok) {
         const result = await response.json();
+        if (picker && result.code === "viewer_verification_required") {
+          setPicking(false);
+          picker.disabled = true;
+          verification.textContent = "Verify this browser session to enable the picker.";
+          verification.classList.remove("success");
+        }
         throw new Error(result.error || "The browser control failed.");
       }
       if (action.action === "pick") {
