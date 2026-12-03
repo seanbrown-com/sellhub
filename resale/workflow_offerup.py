@@ -1,7 +1,7 @@
 from base64 import b64encode
 from decimal import Decimal, InvalidOperation
 
-from deploy.offerup_page import UNLABELED_PHOTO_INPUT, listing_identity
+from deploy.offerup_page import listing_identity
 from django import forms
 from django.contrib import messages
 from django.db import IntegrityError, transaction
@@ -24,9 +24,10 @@ class FormLabels(forms.Form):
     title = forms.CharField(max_length=100, initial="Title", label="Title control label")
     description = forms.CharField(max_length=100, initial="Description", label="Description control label")
     price = forms.CharField(max_length=100, initial="Price", label="Price control label")
-    photos = forms.CharField(max_length=100, label="Photo input label", help_text=(
-        f'If the photo input has no label, use “{UNLABELED_PHOTO_INPUT}” to select the only file input in the form.'
-    ))
+    photos = forms.CharField(
+        max_length=100, required=False, label="Photo input label (optional)",
+        help_text="Leave blank to detect the upload field automatically, including fields hidden behind a photo button.",
+    )
 
 
 class ReadbackLabels(forms.Form):
@@ -100,7 +101,7 @@ def prepare_offerup_draft(request, pk):
     draft = approved_offerup_draft(request, pk)
     form = FormLabels(request.POST)
     if not form.is_valid():
-        messages.error(request, "Enter the four labels from the open OfferUp posting form.")
+        messages.error(request, "Enter the title, description, and price labels from the open OfferUp posting form.")
         return redirect("offerup_draft", pk=pk)
     try:
         account, key = active_offerup_connection(request)
@@ -118,7 +119,7 @@ def prepare_offerup_draft(request, pk):
             "draft": pk, "account": account.pk, "profile": account.browser_session.remote_identity,
             "form": form.cleaned_data,
         }
-        messages.success(request, "The approved fields were filled. Review category, condition, location and photos in OfferUp.")
+        messages.success(request, "The approved fields were filled and photo files selected. Review them in OfferUp before posting.")
     except (ProviderError, ViewerError) as error:
         messages.error(request, str(error))
     return redirect("offerup_draft", pk=pk)

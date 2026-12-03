@@ -9,6 +9,8 @@ from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
 
 PLACEHOLDER_PREFIX = "Placeholder: "
 UNLABELED_PHOTO_INPUT = "Photo file input"
+PHOTO_FILE_INPUTS = 'input[type="file"]:enabled:not([webkitdirectory])'
+IMAGE_ACCEPT = '[accept*="image/" i], [accept*=".jpg" i], [accept*=".jpeg" i], [accept*=".png" i], [accept*=".webp" i]'
 
 
 class OfferUpPageError(Exception):
@@ -67,15 +69,41 @@ def posting_input(form, label):
     return form.get_by_label(label, exact=True)
 
 
+async def photo_input(form, label):
+    inputs = form.locator(PHOTO_FILE_INPUTS)
+    automatic = not label or label == UNLABELED_PHOTO_INPUT
+    if not automatic:
+        inputs = inputs.and_(posting_input(form, label))
+    count = await inputs.count()
+    if count > 1:
+        if automatic:
+            images = inputs.and_(form.locator(IMAGE_ACCEPT))
+            if await images.count() == 1:
+                return images
+        raise OfferUpPageError(
+            "More than one OfferUp upload field matches. Enter the photo input label to choose the right one.",
+            "selector_ambiguous",
+        )
+    if not count:
+        raise OfferUpPageError(
+            "Sell Hub could not find the photo input. Open the part of the OfferUp posting form that shows the photo button "
+            "and try again. Clear the optional photo input label to use automatic detection.",
+            "selector_missing",
+        )
+    return inputs
+
+
 async def prepare_listing(page, values, labels, photos):
     form = await posting_form(page)
     controls = {}
     for key in ("title", "description", "price"):
         label = labels[key]
         controls[key] = await visible_control(posting_input(form, label), key)
-    upload = posting_input(form, labels["photos"])
-    if await upload.count() != 1 or await upload.get_attribute("type") != "file":
-        raise OfferUpPageError("Could not identify one photo file input.")
+    upload = await photo_input(form, labels.get("photos"))
+    if len(photos) > 1 and await upload.get_attribute("multiple") is None:
+        raise OfferUpPageError(
+            "This OfferUp field accepts one photo at a time. Select one photo in the listing preview and try again."
+        )
     files = [{"name": photo["name"], "mimeType": "image/jpeg", "buffer": b64decode(photo["buffer"], validate=True)}
              for photo in photos]
     for key, control in controls.items():

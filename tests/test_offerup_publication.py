@@ -64,6 +64,30 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
                                   [{"name": "sample.jpg", "buffer": "AQID"}])
             assert await page.locator("#photos").evaluate("(input) => input.files.length") == 1
             assert await page.locator("#background-title").input_value() == ""
+
+            await page.locator("form").evaluate("""form => {
+                form.querySelector('label[for="photos"]').outerHTML = '<button type="button">Add photos</button>';
+                const input = form.querySelector('#photos');
+                input.accept = '.jpeg, image/png';
+                input.multiple = true;
+                form.insertAdjacentHTML('afterbegin', '<input type="file" id="videos" accept="video/*" hidden>');
+            }""")
+            fields = {"title": "Title", "description": "Placeholder: Describe your item", "price": "Price"}
+            values = {"title": "Approved title", "description": "Approved copy", "price": "125.00"}
+            files = [{"name": "approved-1.jpg", "buffer": "AQID"}, {"name": "approved-2.jpg", "buffer": "BAUG"}]
+            await prepare_listing(page, values, fields, files)
+            assert await page.locator("#photos").evaluate("input => [...input.files].map(file => file.name)") == [
+                "approved-1.jpg", "approved-2.jpg",
+            ]
+            assert await page.locator("#videos").evaluate("input => input.files.length") == 0
+            await page.locator("#videos").evaluate("input => input.accept = 'image/*'")
+            with pytest.raises(OfferUpPageError, match="More than one OfferUp upload field matches"):
+                await prepare_listing(page, values, fields, files)
+            await page.locator("#photos").evaluate("input => { input.multiple = false; input.ariaLabel = 'Photos'; }")
+            with pytest.raises(OfferUpPageError, match="accepts one photo at a time"):
+                await prepare_listing(page, values, {**fields, "photos": "Photos"}, files)
+            await prepare_listing(page, values, {**fields, "photos": "Photos"}, files[:1])
+            assert await page.locator("#photos").evaluate("input => input.files.length") == 1
             assert not posts
             await page.goto(ITEM_URL)
             assert (await verify_listing(page, PROFILE, "Approved title", "125", "Seller", "Listing price"))["url"] == ITEM_URL
@@ -111,7 +135,8 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(owne
     monkeypatch.setattr("resale.workflow_offerup.viewer_session_status", lambda key: verified)
     assert b"Fill approved fields" not in owner_client.get(draft_url).content
     verified = True
-    assert b"Fill approved fields" in owner_client.get(draft_url).content
+    draft_page = owner_client.get(draft_url).content
+    assert b"Fill approved fields" in draft_page and b"Photo input label (optional)" in draft_page
     calls = []
     evidence = {"url": "https://example.org/fake", "remote_id": "fake"}
 
@@ -124,6 +149,8 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(owne
     readback = {"seller_label": "Seller", "price_label": "Listing price"}
     assert owner_client.post(verify, readback).status_code == 302 and not calls
     prepare = reverse("prepare_offerup_draft", args=[draft.pk])
+    assert owner_client.post(prepare, {"title": "Title", "description": "Description", "price": "Price"}).status_code == 302
+    assert calls[-1][1] == "prepare" and calls[-1][2]["labels"]["photos"] == ""
     assert owner_client.post(prepare, {
         "title": "Title", "description": "Description", "price": "Price", "photos": "Photos",
     }).status_code == 302
