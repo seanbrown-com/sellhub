@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 
 OFFERUP_HOME = "https://offerup.com/"
+OFFERUP_PHOTO_HOST = "ou-thumbor-images.s3.amazonaws.com"
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DNS_HOSTNAME = re.compile(rf"(?:{DNS_LABEL}\.)+[a-z](?:[a-z0-9-]{{0,61}}[a-z0-9])?")
 
@@ -30,7 +31,7 @@ def offerup_url(url):
 
 
 def offerup_upload_host():
-    host = os.getenv("SELLHUB_OFFERUP_UPLOAD_HOST", "").strip().lower()
+    host = os.getenv("SELLHUB_OFFERUP_UPLOAD_HOST", "").strip().lower() or OFFERUP_PHOTO_HOST
     return host if len(host) <= 253 and DNS_HOSTNAME.fullmatch(host) else ""
 
 

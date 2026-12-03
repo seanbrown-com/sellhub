@@ -107,15 +107,18 @@ def test_offerup_origin_policy_rejects_account_lookalikes_and_private_destinatio
         public_addresses("offerup.com")
 
 
-def test_configured_offerup_upload_host_only_allows_scoped_photo_transfers(monkeypatch):
+@pytest.mark.parametrize(("override", "host"), [
+    ("", "ou-thumbor-images.s3.amazonaws.com"),
+    ("photo-store.example.test", "photo-store.example.test"),
+])
+def test_offerup_upload_host_only_allows_scoped_photo_transfers(monkeypatch, override, host):
     pytest.importorskip("playwright.async_api")
     from deploy.browser_viewer import PhotoTransfer, Viewer
 
-    host = "photo-store.example.test"
     url = f"https://{host}/asset?fixture-signature=secret"
     monkeypatch.setenv("SELLHUB_OFFERUP_UPLOAD_HOST", f"https://{host}/asset")
     assert not offerup_upload_host()
-    monkeypatch.setenv("SELLHUB_OFFERUP_UPLOAD_HOST", host)
+    monkeypatch.setenv("SELLHUB_OFFERUP_UPLOAD_HOST", override)
     assert offerup_upload_host() == host and not offerup_url(url)
 
     async def exercise():
@@ -140,6 +143,7 @@ def test_configured_offerup_upload_host_only_allows_scoped_photo_transfers(monke
         assert not await allowed(method="GET")
         assert not await allowed(method="POST")
         assert not await allowed(headers={"content-type": "application/json"})
+        assert not await allowed(target="https://other-bucket.s3.amazonaws.com/asset")
         assert not await allowed(target=f"https://{host}.unlisted.test/asset")
         assert not await allowed(target=f"http://{host}/asset")
         assert not await allowed(navigation=True)
