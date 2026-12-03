@@ -126,8 +126,15 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
             @media (min-width: 1200px) { header { display: block; } }
           </style>
           <header>
-            <button onclick="document.querySelector('a').hidden = false">Profile menu</button>
-            <a href="/p/123" target="_blank" rel="noopener" hidden>View public profile</a>
+            <button onclick="document.querySelector('nav').hidden = false">Profile menu</button>
+            <nav hidden>
+              <a href="/my-items">My items</a>
+              <a href="/my-jobs">My jobs</a>
+              <a href="/saved">Saved</a>
+              <a href="/account/settings">Account settings</a>
+              <button>Log out</button>
+              <a href="/p/123" target="_blank" rel="noopener" hidden>View public profile</a>
+            </nav>
           </header>
         """)
 
@@ -144,7 +151,7 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 assert blocked.value.code == "viewer_verification_required"
                 menu = await viewer.page.get_by_role("button", name="Profile menu").bounding_box()
                 assert menu and menu["x"] >= 1200
-                with pytest.raises(ViewerError, match="View Public Profile"):
+                with pytest.raises(ViewerError, match="Open your account menu on the main tab"):
                     await viewer.command("verify", {})
                 frame = await viewer.command("click", {"x": int(menu["x"]) + 1, "y": int(menu["y"]) + 1})
                 with Image.open(BytesIO(b64decode(frame["image"]))) as screenshot:
@@ -152,7 +159,13 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 with pytest.raises(ViewerError, match="within the browser"):
                     await viewer.command("click", {"x": 1440, "y": 16})
 
-                link = await viewer.page.get_by_role("link", name="View public profile", exact=True).bounding_box()
+                with pytest.raises(ViewerError, match="signed-in account menu without a public profile link"):
+                    await viewer.command("verify", {})
+                assert await service.request("test-seller", "sessionstatus", {}) == {"verified": False}
+
+                option = viewer.page.get_by_text("View public profile", exact=True)
+                await option.evaluate("node => node.hidden = false")
+                link = await option.bounding_box()
                 async with viewer.context.expect_page(timeout=5_000) as opened:
                     await viewer.command("click", {"x": int(link["x"]) + 1, "y": int(link["y"]) + 1})
                 new_tab = await opened.value

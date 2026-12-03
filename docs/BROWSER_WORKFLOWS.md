@@ -77,13 +77,13 @@ For a price change, approve the new ask in inventory, edit the existing OfferUp 
 
 Append `deploy/compose.viewer.yaml:deploy/compose.offerup.yaml` to the existing browser-enabled `COMPOSE_FILE` on the deployed checkout. Set `SELLHUB_BROWSER_VIEWER_KEY` to a private value generated with `openssl rand -hex 32`, then rebuild the Compose stack. The viewer and OfferUp egress relay use private networks and publish no ports.
 
-On an attested OfferUp account, open **Interactive OfferUp browser** and enter its public profile URL. Use the controls to sign in by email, complete any prompts yourself, and open the signed-in menu so **View Public Profile** is visible. **Verify and save session** checks that link against the expected profile before encrypting the state. The relay accepts public HTTPS destinations on OfferUp's domain. External identity-provider sign-in is outside this viewer's current scope. [OfferUp desktop sign-in](https://help.offerup.com/hc/en-us/articles/360032336011-Log-in-and-out-of-your-account), [OfferUp public profile](https://help.offerup.com/hc/en-us/articles/360031993732-Your-public-profile)
+On an attested OfferUp account, open **Interactive OfferUp browser** and enter its public profile URL. Use the controls to sign in by email and complete any prompts yourself. Open your account menu and click **Verify and save session**. Sell Hub checks the menu for the public profile link and compares it with the registered profile before encrypting the state. On layouts that omit the link, verification stops with a message explaining why. The relay accepts public HTTPS destinations on OfferUp's domain. External identity-provider sign-in is outside this viewer's current scope. [OfferUp desktop sign-in](https://help.offerup.com/hc/en-us/articles/360032336011-Log-in-and-out-of-your-account), [OfferUp public profile](https://help.offerup.com/hc/en-us/articles/360031993732-Your-public-profile)
 
 The OfferUp viewer uses a desktop viewport. To read small controls on a narrower screen, click **Full size** and scroll across the preview.
 
 While the Sell Hub viewer tab is visible, the preview refreshes about once a second so menus and dialogs can finish animating. The refresh captures the existing browser page and leaves the session's idle timeout in effect.
 
-When an OfferUp link opens a second tab, click **New tab** to see it inside the viewer. Session verification checks the main tab. Use **OfferUp home** to return there if needed, then leave the account menu open with **View Public Profile** visible.
+When an OfferUp link opens a second tab, click **New tab** to see it inside the viewer. Session verification checks the account menu on the main tab. Use **OfferUp home** to return there if needed.
 
 After **Restart browser** or **Resume saved session**, verify the open browser through the account menu. The picker becomes available when the viewer reports **This OfferUp browser is verified**.
 

@@ -63,8 +63,8 @@ class Viewer:
     def require_offerup_verification(self):
         if not self.profile or not self.verified:
             raise OfferUpPageError(
-                "Verify this browser first. On the OfferUp home page, open the account menu, leave View Public Profile "
-                "visible, and click Verify and save session in Sell Hub.",
+                "Verify this browser first. Open the account menu on the OfferUp home page and click "
+                "Verify and save session in Sell Hub.",
                 "viewer_verification_required",
             )
 
@@ -106,11 +106,17 @@ class Viewer:
             option = page.get_by_role("menuitem", name=name).filter(visible=True)
         count = await option.count()
         if not count:
+            logout = page.get_by_text(re.compile(r"^log out$", re.IGNORECASE)).filter(visible=True)
+            if await logout.count():
+                raise ViewerError(
+                    "OfferUp shows a signed-in account menu without a public profile link. "
+                    "Sell Hub needs that link to match this session to your registered profile."
+                )
             login_name = re.compile(r"^(log|sign) in$", re.IGNORECASE)
             login = page.get_by_role("button", name=login_name).or_(page.get_by_role("link", name=login_name))
             if await login.filter(visible=True).count():
                 raise ViewerError("OfferUp shows a Log in button. Sign in on the main tab before verifying.")
-            raise ViewerError("Open your account menu on the main tab and leave View Public Profile visible.")
+            raise ViewerError("Open your account menu on the main tab so Sell Hub can check for your profile link.")
         if count != 1:
             raise ViewerError("OfferUp shows multiple View Public Profile entries. Close the extra menu and try again.")
 
