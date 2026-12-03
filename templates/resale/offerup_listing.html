@@ -2,7 +2,25 @@
 {% block title %}OfferUp listing · Sell Hub{% endblock %}
 {% block content %}
 <a class="back" href="{% url 'detail' listing.item_id %}">← Inventory item</a>
-<div class="page-title"><h1>Verify OfferUp listing</h1></div>
+<div class="page-title"><h1>Manage OfferUp listing</h1></div>
+{% if direct_actions %}
+<section class="panel flow">
+  <h2>Listing actions</h2>
+  {% if latest_action %}<p role="status">{{ latest_action.get_state_display }}{% if latest_action.message %} · {{ latest_action.message }}{% endif %}</p>{% endif %}
+  {% if "mark_sold" in direct_actions and listing.state != 'sold' %}
+  <form method="post" class="flow">{% csrf_token %}
+    <label class="check"><input type="checkbox" name="confirm_change" value="yes" required> I confirm this item sold on OfferUp.</label>
+    <div><button name="action" value="mark_sold">Mark sold on OfferUp</button></div>
+  </form>
+  {% endif %}
+  {% if "archive" in direct_actions %}
+  <form method="post" class="flow">{% csrf_token %}
+    <label class="check"><input type="checkbox" name="confirm_change" value="yes" required> I want to archive this listing on OfferUp.</label>
+    <div><button name="action" value="archive">Archive on OfferUp</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 <section class="panel flow">
   <p>Use the connected seller’s viewer to open the tracked listing. To edit or archive a listing, use the controls OfferUp provides for your account. If those controls are available in the mobile app, return here after completing the action.</p>
   <p><a href="{% url 'interactive_viewer' listing.browser_account_id %}">Connect or resume the seller viewer</a> · <a href="{% url 'offerup_permission' listing.browser_account_id %}">Review permissions</a></p>

@@ -79,6 +79,7 @@ class OperationKind(models.TextChoices):
     INBOX = "inbox", "Refresh eBay inbox"
     OWNED_INVENTORY = "owned_inventory", "Read seller inventory"
     BROWSER_INBOX = "browser_inbox", "Refresh OfferUp inbox"
+    OFFERUP_ACTION = "offerup_action", "Change OfferUp listing"
     WORKFLOW_TEST = "workflow_test", "Browser workflow dry run"
     DEMO_PUBLISH = "demo_publish", "Publish demo listing"
     DEMO_END = "demo_end", "End demo listing"
@@ -330,6 +331,9 @@ class BrowserPermissionAttestation(models.Model):
         UPDATE = "update", "Verify listing edits"
         END = "end", "Verify listing removal"
         INBOX = "inbox", "Read inbox"
+        INVENTORY = "inventory", "Read seller inventory"
+        MARK_SOLD = "mark_sold", "Mark a listing sold on OfferUp"
+        ARCHIVE = "archive", "Archive a listing on OfferUp"
 
     action = models.CharField(max_length=12, choices=Action)
     granted = models.BooleanField()

@@ -130,9 +130,12 @@ def register_assisted(item, channel, url, price):
 
 
 def end_job(item, listing, sale=None):
-    manual = listing.channel not in DIRECT or not listing.connection_id
+    from .workflow_offerup_direct import archive_for_sale
+
+    direct_offerup = archive_for_sale(listing) if listing.channel == Channel.OFFERUP else {}
+    manual = not direct_offerup and (listing.channel not in DIRECT or not listing.connection_id)
     operation = enqueue(item.owner, OperationKind.END, f"end:{listing.pk}", item=item, listing=listing,
-                        sale=sale, manual=manual)
+                        sale=sale, manual=manual, **direct_offerup)
     if sale and operation.sale_id != sale.pk:
         operation.sale = sale
         operation.save(update_fields=["sale"])
@@ -214,7 +217,8 @@ def claim(op_id):
         op.save(update_fields=["state", "message", "next_at", "lease", "lease_until"])
         return None
     if op.kind == OperationKind.END and op.listing.operations.filter(
-            kind__in=[OperationKind.PUBLISH, OperationKind.SYNC], state__in=IN_PROGRESS).exists():
+            kind__in=[OperationKind.PUBLISH, OperationKind.SYNC, OperationKind.OFFERUP_ACTION],
+            state__in=IN_PROGRESS).exists():
         op.next_at = now + timedelta(seconds=20)
         if op.state == OperationState.RUNNING:
             op.state = OperationState.QUEUED

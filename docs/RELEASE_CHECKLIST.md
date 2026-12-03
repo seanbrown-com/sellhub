@@ -14,6 +14,11 @@
 - [ ] Check live status and verify an approved price change and removal where the tracked page exposes seller and listing status. Test the manual closure path when marketplace evidence is unavailable.
 - [ ] With separate inbox permission, confirm the desktop inbox exposes stable identifiers and timestamps. Import an authorized test conversation twice, then verify reconnect and pause behavior.
 
+## OfferUp direct seller access
+
+- [ ] With separate seller permission, verify direct selling and archived inventory reads against the same account in OfferUp. Sync an authorized inbox conversation twice and check deduplication and listing association.
+- [ ] On an approved test listing, confirm **Mark sold on OfferUp** and **Archive on OfferUp** with fresh marketplace readback. Exercise direct archive from Sell Hub sale cleanup and verify that an uncertain result does not dispatch a second write.
+
 ## Deferred credentialed marketplace checks
 
 Resume these after more of the original specification is implemented. Keep them open until the provider has confirmed the real outcomes.

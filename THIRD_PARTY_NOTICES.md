@@ -72,6 +72,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## OfferUp Printing Press query reference
+
+The direct OfferUp adapter adapts the published seller query contracts from the pinned OfferUp CLI by Trevin Chow and contributors. The Python transport, account checks, and operation verification are Sell Hub implementations. [Pinned source](https://github.com/mvanhorn/printing-press-library/tree/c7943b3123991bdaad3bcf730c3ef3b14a506ba7/library/commerce/offerup) · [Apache-2.0 license](docs/integrations/licenses/printing-press-offerup.LICENSE) · [Upstream NOTICE](docs/integrations/licenses/printing-press-offerup.NOTICE)
+
 ## Vendored UI assets
 
 - HTMX 2.0.8, 0BSD. [License](static/vendor/htmx.LICENSE)

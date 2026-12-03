@@ -10,11 +10,13 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.debug import sensitive_variables
 
 from .models import (
-    BrowserInboxConfig, BrowserWorkflowAccount, BrowserWorkflowSession, Channel, Message, Operation, OperationKind,
+    BrowserInboxConfig, BrowserWorkflowAccount, BrowserWorkflowSession, Channel, Listing, Message, Operation, OperationKind,
     OperationState, Thread,
 )
 from .operations import IN_PROGRESS, assert_lease, enqueue, finish
 from .providers.base import ProviderError
+from .providers.offerup import OfferUpAuthError
+from .workflow_offerup_direct import direct_offerup
 from .workflow_sessions import decrypt_session
 from .workflow_viewer import ViewerError, offerup_viewer_allowed, viewer_request
 
@@ -113,8 +115,13 @@ def save_browser_messages(account, records):
                 raise ProviderError("OfferUp returned an invalid message.")
             validated[remote_id] = {"body": body[:10000], "sent_at": sent_at}
         latest = max(row["sent_at"] for row in validated.values())
+        public_id = conversation.get("listing_id")
+        listing = Listing.objects.filter(browser_account=account, item__owner=account.owner, remote_id=public_id).first() if public_id else None
         thread, _ = Thread.objects.get_or_create(browser_account=account, remote_key=key,
-                                                 defaults={"subject": subject[:240], "updated_at": latest})
+                                                 defaults={"subject": subject[:240], "updated_at": latest, "listing": listing})
+        if listing and thread.listing_id is None:
+            thread.listing = listing
+            thread.save(update_fields=["listing"])
         for remote_id, fields in validated.items():
             Message.objects.update_or_create(thread=thread, remote_id=remote_id, defaults=fields)
         if latest >= thread.updated_at:
@@ -134,12 +141,24 @@ def run_browser_inbox(op):
         return finish(op, OperationState.CANCELED, "The inbox mapping changed or sync was paused.")
     try:
         session = inbox_session(account, config.profile)
-        result = viewer_request(uuid.uuid4().hex, "inbox", {
-            "profile": config.profile, "mapping": config.mapping, "storage": decrypt_session(account, session),
-        })
+        if config.mapping.get("method") == "direct":
+            with direct_offerup(account, "inbox") as client:
+                if client.profile != config.profile:
+                    raise OfferUpAuthError("OfferUp’s direct inbox is connected to another seller.")
+                result = {"conversations": client.inbox()}
+        else:
+            result = viewer_request(uuid.uuid4().hex, "inbox", {
+                "profile": config.profile, "mapping": config.mapping, "storage": decrypt_session(account, session),
+            })
     except ProviderError as error:
         result = None
-        failure = ViewerError(str(error), code="auth_expired")
+        if error.status == 429:
+            code = "site_rate_limit"
+        elif isinstance(error, OfferUpAuthError):
+            code = "auth_expired"
+        else:
+            code = "viewer_unavailable" if error.retryable else "inbox_mapping_changed"
+        failure = ViewerError(str(error), code=code)
     except ViewerError as error:
         result, failure = None, error
     with transaction.atomic():

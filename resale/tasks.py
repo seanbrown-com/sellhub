@@ -32,6 +32,7 @@ from .workflow_demo import run_demo
 from .workflow_lifecycle import connect_demo, end_demo, publish_demo
 from .workflow_inventory import inventory_values
 from .workflow_inbox import queue_due_inboxes, run_browser_inbox
+from .workflow_offerup_direct import read_seller_inventory as read_offerup_inventory, run_listing_action as run_offerup_action
 from .workflow_recording import record_demo
 from .workflow_sessions import purge_expired_browser_data
 from .models import ListingState as LS
@@ -205,10 +206,15 @@ def run_operation(op_id):
         return
     try:
         try:
-            if op.listing_id:
+            if op.kind == OperationKind.OFFERUP_ACTION or (op.kind == OperationKind.END and op.browser_account_id):
+                run_offerup_action(op)
+            elif op.listing_id:
                 listing_task(op)
             elif op.kind == OperationKind.OWNED_INVENTORY:
-                read_owned_inventory(op)
+                if op.browser_account_id:
+                    read_offerup_inventory(op)
+                else:
+                    read_owned_inventory(op)
             elif op.kind == OperationKind.INBOX:
                 connection = Connection.objects.get(pk=op.payload["connection"], owner=op.owner,
                                                     channel=Channel.EBAY)

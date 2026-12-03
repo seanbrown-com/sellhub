@@ -63,7 +63,7 @@ Browser runs are available in opted-in local development and Docker Compose depl
 
 ### OfferUp pilot
 
-Register the intended OfferUp seller under **Browser accounts**. Open **OfferUp publishing permission** and record the account holder's attestation. Enter an expiration date if the grant specifies one. The permission history keeps grants and withdrawals. An attestation records the account holder's statement, and **Pilot pending** identifies that the browser adapter has yet to be verified.
+Register the intended OfferUp seller under **Browser accounts**. Open **OfferUp permissions** and record the actions covered by the account holder’s grant. Verify the seller session once for publishing and direct seller access. The browser handles listing creation. The direct adapter uses OfferUp’s authenticated web service for inventory, inbox, and listing actions with the same encrypted session.
 
 Approve an OfferUp preview, choose **Prepare in OfferUp browser**, and click **Post** inside the verified seller’s viewer. Leave the posting form open. Set the title, description, and price labels and leave the optional photo label blank. Enter the intended listing city and state, with a ZIP code if needed to refine the search. **Fill approved fields and add photos** enters the approved copy, uses OfferUp’s location picker, and waits for the form to show the approved photo count. If OfferUp shows several matching locations or the city cannot be confirmed, use **Location → Edit** in the viewer, choose the location and click **Apply**, then fill the draft again. Review the photos, category, condition, and location before clicking **Post on OfferUp** in Sell Hub. It checks the intended city, approved fields, and photo count before clicking **Post item** once. You can also submit in the viewer yourself. [OfferUp desktop posting instructions](https://help.offerup.com/hc/en-us/articles/360031987592-Post-an-item-to-sell)
 
@@ -73,7 +73,9 @@ If OfferUp displays **Upload failed**, the thumbnails and photo count show files
 
 ### OfferUp listing cleanup and price changes
 
-After marking an item sold, open **Verify in OfferUp browser** on its tracked listing. Archive or mark the listing sold using OfferUp's seller controls. OfferUp documents these controls for its mobile app. The Sell Hub viewer can check an explicit status only when the exact listing and seller are identifiable on the resulting page. If a listing disappears or the site omits its status, the cleanup task stays open for manual confirmation. An independently read sold or archived status closes that listing. [OfferUp listing changes](https://help.offerup.com/hc/en-us/articles/360032335951-Update-an-item-listing)
+From **Browser accounts → Seller inventory**, use **Refresh seller inventory** to read the connected seller’s selling and archived listings. The preview includes up to 100 rows from each view. Missing rows carry no sale or removal status.
+
+Open a tracked listing in Sell Hub and choose **Mark sold on OfferUp** after an OfferUp sale, or **Archive on OfferUp** to remove the listing. Each action requires its own permission and owner confirmation. Sell Hub checks the seller and resolves the public listing UUID to the numeric ID returned by OfferUp. It records a sale after a fresh listing read reports sold, and verifies an archive by reading the matching item in the seller’s archive. When an authorized archive session is available, Sell Hub’s existing sale cleanup queues an archive for open OfferUp listings. Uncertain writes stay pending for readback, and manual completion remains available after permission or session errors. [OfferUp listing changes](https://help.offerup.com/hc/en-us/articles/360032335951-Update-an-item-listing)
 
 For a price change, approve the new ask in inventory, edit the existing OfferUp listing, and use **Verify price edit**. The stored price changes after the listing displays the same ask. The status, edit, and removal checks each use the corresponding account permission.
 
@@ -98,11 +100,11 @@ The private viewer uses short-lived browser contexts. Clicks and keystrokes trav
 ### Read-only OfferUp inbox
 
 1. Record **Read inbox** permission for the intended account and verify its seller browser session. Open **OfferUp inbox setup** from **Browser accounts**.
-2. On the OfferUp desktop site, open **Inbox → View All Messages**. Enter the observed inbox URL, the shared conversation URL prefix, and the page's heading and account profile link. Map the stable attributes on conversation links, message rows, and message text. The worker reads rows with a stable ID and a timezone-bearing HTML timestamp. [OfferUp messaging instructions](https://help.offerup.com/hc/en-us/articles/360032336111-How-to-use-messaging)
-3. Select **Save mapping and check inbox**. Successful reads appear in **Buyer inbox** and repeat every 30 minutes on deployments running Celery Beat. Success covers the mapped page's first eight conversations and up to 40 displayed messages in each. Imports are deduplicated by seller, conversation, and message.
-4. If a session expires or a mapped control changes, reconnect or correct the mapping and select **Sync now**. Use **Pause sync** to stop future imports. The worker permits reads, blocks page write methods and WebSockets, and the inbox has no reply controls.
+2. Select **Use direct inbox sync**. Successful reads appear in **Buyer inbox** and repeat every 30 minutes with Celery Beat. Each refresh reads up to eight conversations and up to 40 text messages per conversation. Imports are deduplicated by seller, conversation, and message.
+3. Use **Set up browser inbox mapping** when you need to switch to the viewer. Open **Inbox → View All Messages** in OfferUp and map the inbox and conversation controls. The worker reads rows with a stable ID and timezone-bearing timestamp. [OfferUp messaging instructions](https://help.offerup.com/hc/en-us/articles/360032336111-How-to-use-messaging)
+4. If the session expires, reconnect the seller and select **Sync now**. Use **Pause sync** to stop future imports. Send replies in OfferUp.
 
-The inbox worker uses the encrypted seller session even when the interactive viewer is closed. The saved state expires after two hours. Reconnect and verify the seller to resume syncing. This flow passed against an offline browser fixture. The current OfferUp DOM, available message IDs, and credentialed inbox read still need validation. Inbox permission is independent of publishing permission.
+Direct reads use the encrypted seller session even when the interactive viewer is closed. The saved state expires after two hours. Local fixtures cover the direct and browser paths. Credentialed checks for the direct routes are on the [release checklist](RELEASE_CHECKLIST.md). Inbox permission is independent of publishing permission.
 
 ## Verification
 

@@ -2,6 +2,8 @@
 
 Reviewed from pinned public source on December 2, 2026. Features listed have code evidence unless described as a claim or unverified. Empty operation coverage is unsupported by the evidence reviewed. Fixture tests referenced here are upstream source evidence and were not executed with credentials. No candidate is classified as live verified.
 
+Sell Hub’s direct OfferUp pilot adapts the audited seller query contracts for separately authorized inventory, inbox, sold, and archive actions. It uses minimal response fields, verifies the original seller, and confirms listing changes through independent reads. [Attribution](../../THIRD_PARTY_NOTICES.md#offerup-printing-press-query-reference)
+
 | Repository and revision | Branch | License | Runtime | Paths and operation evidence | Decision |
 | --- | --- | --- | --- | --- | --- |
 | [figurophobia/vinted-mcp](https://github.com/figurophobia/vinted-mcp/tree/95233e41febeda64f5842d563ee572b7b04ee0ce) `95233e41febeda64f5842d563ee572b7b04ee0ce` | main | MIT | Python/httpx, MCP | vinted_mcp/client.py, tests/test_client.py. Session, owned items, draft/publish, edit, hide/delete, item status, inbox read/send, public search. Client fixtures. Consumer session and regional access unresolved. | `defer_until_authorized` |

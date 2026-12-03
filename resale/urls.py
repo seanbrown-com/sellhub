@@ -4,7 +4,7 @@ from django.urls import path
 from django.views.decorators.http import require_http_methods, require_safe
 
 from . import (
-    views, workflow_inbox_views, workflow_offerup, workflow_offerup_listing, workflow_permission_views,
+    views, workflow_inbox_views, workflow_offerup, workflow_offerup_direct, workflow_offerup_listing, workflow_permission_views,
     workflow_recording_views, workflow_viewer, workflow_views,
 )
 
@@ -84,6 +84,8 @@ urlpatterns = [
     path("workflows/accounts/<int:pk>/open/", mutate(workflow_views.open_demo_browser), name="open_demo_browser"),
     path("workflows/accounts/<int:pk>/offerup-inbox/", mutate(workflow_inbox_views.offerup_inbox),
          name="offerup_inbox"),
+    path("workflows/accounts/<int:pk>/offerup-inventory/", mutate(workflow_offerup_direct.seller_inventory),
+         name="offerup_seller_inventory"),
     path("workflows/accounts/<int:pk>/viewer/", read(workflow_viewer.interactive_viewer), name="interactive_viewer"),
     path("workflows/accounts/<int:pk>/viewer/open/", mutate(workflow_viewer.open_viewer), name="open_viewer"),
     path("workflows/accounts/<int:pk>/viewer/frame/", read(workflow_viewer.viewer_frame), name="viewer_frame"),

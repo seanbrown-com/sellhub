@@ -66,10 +66,13 @@ def offerup_inbox(request, pk):
                     raise ViewerError("Record the inbox read permission under OfferUp browser permissions.")
                 if config and config.state == "rate_limited" and config.next_sync_at > timezone.now():
                     raise ViewerError("OfferUp requested a cooldown. Wait for the scheduled sync.")
-                if action == "save":
-                    form = InboxMappingForm(request.POST)
-                    if not form.is_valid():
-                        return setup_page(request, account, config, form)
+                if action in {"save", "direct"}:
+                    mapping = {**(config.mapping if config else {}), "method": "direct"}
+                    if action == "save":
+                        form = InboxMappingForm(request.POST)
+                        if not form.is_valid():
+                            return setup_page(request, account, config, form)
+                        mapping = form.cleaned_data
                     session = BrowserWorkflowSession.objects.filter(account=account, expires_at__gt=timezone.now()).exclude(
                         remote_identity="",
                     ).first()
@@ -78,10 +81,10 @@ def offerup_inbox(request, pk):
                     if config and config.profile != session.remote_identity:
                         raise ViewerError("The signed-in profile changed. Use a separate browser account for that profile.")
                     if config:
-                        config.mapping = form.cleaned_data
+                        config.mapping = mapping
                         config.revision += 1
                     else:
-                        config = BrowserInboxConfig(account=account, mapping=form.cleaned_data, profile=session.remote_identity)
+                        config = BrowserInboxConfig(account=account, mapping=mapping, profile=session.remote_identity)
                     config.next_sync_at, config.state, config.notice = timezone.now(), "configured", ""
                     config.save()
                 elif action != "sync" or not config:

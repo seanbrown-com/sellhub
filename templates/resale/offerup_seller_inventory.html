@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}OfferUp seller inventory · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<div class="page-title"><div><h1>OfferUp seller inventory</h1><p class="muted">{{ account.label }}</p></div></div>
+<section class="panel flow">
+  {% if permitted %}
+  <form method="post">{% csrf_token %}<button class="primary">Refresh seller inventory</button></form>
+  {% if latest %}
+  <p role="status">{{ latest.get_state_display }}{% if latest.message %} · {{ latest.message }}{% endif %}</p>
+  {% if latest.state == 'verified' %}
+  {% if latest.payload.result.limited %}<p>OfferUp returned additional listings beyond this preview.</p>{% endif %}
+  <ul>
+    {% for row in latest.payload.result.listings %}
+    <li><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">{{ row.title }}</a> · {% if row.archived %}Archived{% else %}{{ row.state|default:"Unknown"|capfirst }}{% endif %}</li>
+    {% empty %}<li>OfferUp returned no selling or archived listings.</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+  {% else %}<p>Record seller inventory read permission for this account.</p>{% endif %}
+  <p><a href="{% url 'offerup_permission' account.pk %}">Review permissions</a> · <a href="{% url 'interactive_viewer' account.pk %}">Connect seller session</a></p>
+</section>
+{% endblock %}
