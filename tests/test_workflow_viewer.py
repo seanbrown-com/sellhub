@@ -107,7 +107,7 @@ def test_offerup_origin_policy_rejects_account_lookalikes_and_private_destinatio
 
 def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
     playwright = pytest.importorskip("playwright.async_api")
-    from deploy.browser_viewer import Viewer, ViewerError, ViewerService
+    from deploy.browser_viewer import IDLE_SECONDS, Viewer, ViewerError, ViewerService
     from deploy.offerup_page import OfferUpPageError
 
     profile = "https://offerup.com/p/123"
@@ -164,6 +164,12 @@ def test_offerup_desktop_viewport_exposes_profile_menu(monkeypatch):
                 await viewer.command("tab", {"name": "main"})
                 assert (await viewer.command("verify", {}))["identity"] == profile
                 assert await service.request("test-seller", "sessionstatus", {}) == {"verified": True}
+                last_interaction = viewer.touched
+                assert (await viewer.command("frame", {}))["image"]
+                assert viewer.touched == last_interaction
+                viewer.touched -= IDLE_SECONDS
+                with pytest.raises(ViewerError, match="expired"):
+                    await viewer.command("frame", {})
             finally:
                 await service.request("test-seller", "close", {})
                 await browser.close()

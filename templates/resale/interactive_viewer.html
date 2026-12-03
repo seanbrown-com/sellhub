@@ -16,7 +16,7 @@
     {% csrf_token %}<button class="primary">Verify and save session</button>
   </form>
   {% else %}<p>Click the seller field in the browser, send <code>demo-seller</code>, then click Sign in.</p>{% endif %}
-  <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}">
+  <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}"{% if offerup %} data-browser-refresh="{% url 'viewer_frame' account.pk %}"{% endif %}>
     <div class="inline">
       {% if offerup %}
       <button type="button" data-viewer-tab="main">Main tab</button>

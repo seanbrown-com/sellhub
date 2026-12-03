@@ -118,7 +118,8 @@ class Viewer:
         async with self.lock:
             if self.expired():
                 raise ViewerError("This browser session expired.")
-            self.touched = time.monotonic()
+            if action != "frame":
+                self.touched = time.monotonic()
             if self.page.is_closed() and action != "tab":
                 raise ViewerError("This tab was closed. Choose another OfferUp tab or restart the browser.")
             if action in {"click", "pick"}:

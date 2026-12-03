@@ -122,6 +122,9 @@ if (browserControl) {
   const csrf = textForm.elements.csrfmiddlewaretoken.value;
   let pending = false;
   let frameUrl;
+  let frameRequest;
+  let refreshPaused = false;
+  const refreshUrl = browserControl.dataset.browserRefresh;
   const picker = browserControl.querySelector("[data-viewer-pick]");
   const verification = document.querySelector("[data-viewer-verification]");
   const preview = browserControl.querySelector("[data-viewer-preview]");
@@ -137,9 +140,44 @@ if (browserControl) {
     preview.toggleAttribute("data-picking", enabled);
   }
 
+  function displayFrame(blob) {
+    const previous = frameUrl;
+    frameUrl = URL.createObjectURL(blob);
+    image.src = frameUrl;
+    if (previous) URL.revokeObjectURL(previous);
+  }
+
+  async function refreshFrame() {
+    if (document.hidden || pending || frameRequest || refreshPaused) return;
+    const controller = new AbortController();
+    frameRequest = controller;
+    try {
+      const response = await fetch(refreshUrl, { signal: controller.signal, cache: "no-store" });
+      if (controller.signal.aborted) return;
+      if (response.redirected || response.status === 403 || response.status === 404) {
+        refreshPaused = true;
+        if (status.hidden) report("Reopen the OfferUp viewer to resume the preview.");
+      } else if (response.status === 409) {
+        const result = await response.json();
+        if (!controller.signal.aborted && result.code !== "viewer_unavailable") {
+          refreshPaused = true;
+          if (status.hidden) report(result.error);
+        }
+      } else if (response.ok && response.headers.get("Content-Type")?.startsWith("image/jpeg")) {
+        const frame = await response.blob();
+        if (!controller.signal.aborted) displayFrame(frame);
+      }
+    } catch {
+      // Keep the current preview while a request is canceled or the connection recovers.
+    } finally {
+      frameRequest = undefined;
+    }
+  }
+
   async function send(action) {
     if (pending) return;
     pending = true;
+    frameRequest?.abort();
     report(action.action === "pick" ? "Identifying the selected OfferUp field…" : "");
     try {
       const response = await fetch(browserControl.dataset.browserControl, {
@@ -157,21 +195,21 @@ if (browserControl) {
         }
         throw new Error(result.error || "The browser control failed.");
       }
+      refreshPaused = false;
       if (action.action === "pick") {
         const result = await response.json();
         report(`Copy this label into the Sell Hub preparation form: ${result.label}`);
         return;
       }
-      const previous = frameUrl;
-      frameUrl = URL.createObjectURL(await response.blob());
-      image.src = frameUrl;
-      if (previous) URL.revokeObjectURL(previous);
+      displayFrame(await response.blob());
     } catch (error) {
       report(error.message);
     } finally {
       pending = false;
     }
   }
+
+  if (refreshUrl) setInterval(refreshFrame, 1000);
 
   image.addEventListener("click", (event) => {
     if (pending || !image.naturalWidth || !image.naturalHeight) return;

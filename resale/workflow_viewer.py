@@ -149,7 +149,7 @@ def viewer_frame(request, pk):
         result = viewer_request(viewer_id(request, account), "frame")
         return HttpResponse(b64decode(result["image"]), content_type="image/jpeg")
     except ViewerError as error:
-        return JsonResponse({"error": str(error)}, status=409)
+        return JsonResponse({"error": str(error), "code": error.code}, status=409)
 
 
 @require_POST
