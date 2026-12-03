@@ -45,6 +45,7 @@ from .provider_capabilities import capability_rows, owned_inventory_available
 from .providers.base import ProviderError
 from .recognition import review_suggestions
 from .tasks import notify_worker
+from .workflow_offerup import pending_post
 from .workflow_viewer import offerup_browser_enabled
 
 
@@ -222,12 +223,14 @@ def detail(request, item_id):
     assisted.fields["channel"].choices = available
     ai_config = openai_config.configuration_for(request.user)
     proposal = analysis.proposal if analysis else None
+    offerup_draft = drafts.get(Channel.OFFERUP)
     return render(request, "resale/detail.html", {
         "analysis": analysis, "facts_form": FactsForm(initial=review_values(item, proposal)),
         "unknown_labels": review_suggestions(proposal)["unknown_labels"] if proposal else [],
         "photo_form": PhotoMetaForm(), "sale_form": SaleForm(), "assisted_form": assisted,
         "cards": cards, "master": master(item) if item.approved_at else "",
         "offerup_browser_enabled": offerup_browser_enabled(),
+        "offerup_pending_draft": offerup_draft if offerup_draft and pending_post(offerup_draft) else None,
         "ai_enabled": openai_config.has_api_key(ai_config) and ai_config.daily_limit > 0,
         **pricing_context(item, analysis),
         **progress_context(item),

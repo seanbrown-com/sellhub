@@ -76,12 +76,15 @@
 <aside class="flow rail">
 <section class="panel" id="channels">
   <h2>Marketplace listings</h2>
+  {% if offerup_pending_draft %}<p><a href="{% url 'offerup_draft' offerup_pending_draft.pk %}">Verify pending OfferUp post</a></p>{% endif %}
   {% include 'resale/progress.html' %}
 </section>
 {% if item.status != 'archived' %}
 <section class="panel">
   <h2>Sale</h2>
-  {% if item.status == 'sold_closed' %}
+  {% if item.status == 'sold_closed' and offerup_pending_draft %}
+  <p>Check the pending OfferUp post before starting a new listing cycle.</p>
+  {% elif item.status == 'sold_closed' %}
   <p>Every tracked listing is closed or confirmed unavailable.</p>
   <details><summary>Cancel sale and start a new listing cycle</summary>
     <form method="post" action="{% url 'relist' item.pk %}">{% csrf_token %}

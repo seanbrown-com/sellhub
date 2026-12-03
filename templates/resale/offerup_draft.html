@@ -6,18 +6,40 @@
 <section class="panel flow">
   {% if viewer_pk %}
   <p><a href="{% url 'interactive_viewer' viewer_pk %}" target="_blank" rel="noopener">Open OfferUp viewer</a></p>
+  {% if post_pending %}
+  <p class="notice">An OfferUp post request is pending verification. Check your OfferUp listings before posting again.</p>
+  {% else %}
   <p>Click <strong>Post</strong> in the verified OfferUp viewer and leave the posting form open. Enter the exact labels for title, description, and price.</p>
   <form method="post" action="{% url 'prepare_offerup_draft' draft.pk %}" class="flow">
     {% csrf_token %}{{ form.as_p }}
-    <div><button>Fill approved fields</button></div>
+    <div><button>Fill approved fields and add photos</button></div>
   </form>
-  {% if prepared %}
+  {% if can_post %}
+  <form method="post" action="{% url 'post_offerup_draft' draft.pk %}" class="flow">
+    {% csrf_token %}
+    <label><input type="checkbox" name="confirm_post" value="yes" required> I reviewed the filled fields, photos, category, condition, and location in OfferUp.</label>
+    <div><button class="primary">Post on OfferUp</button></div>
+  </form>
+  {% endif %}
+  {% endif %}
+  {% if prepared or post_pending %}
   <h2>Verify the posted listing</h2>
-  <p>In OfferUp, check the filled fields, photos, category, condition, and location. Submit the listing in the viewer and leave its item page open.</p>
+  <p>Once the listing is posted, use the seller link text and price label shown on its OfferUp page to verify it.</p>
   <form method="post" action="{% url 'verify_offerup_draft' draft.pk %}" class="flow">
     {% csrf_token %}{{ readback_form.as_p }}
     <div><button class="primary">Verify and register listing</button></div>
   </form>
+  {% endif %}
+  {% if can_clear_post %}
+  <details>
+    <summary>Clear an unverified post attempt</summary>
+    <form method="post" action="{% url 'clear_offerup_post' draft.pk %}" class="flow">
+      {% csrf_token %}
+      <input type="hidden" name="attempt" value="{{ post_attempt }}">
+      <label><input type="checkbox" name="confirmed_absent" value="yes" required> I checked my OfferUp listings and confirmed this attempt produced no listing.</label>
+      <div><button>Clear attempt</button></div>
+    </form>
+  </details>
   {% endif %}
   {% else %}
   {% if seller_accounts %}

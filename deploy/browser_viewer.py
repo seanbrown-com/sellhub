@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import threading
 import time
 from base64 import b64encode
@@ -14,7 +15,8 @@ from playwright.async_api import Error as PlaywrightError, async_playwright
 
 from .offerup_inbox import extract_inbox
 from .offerup_page import (
-    OfferUpPageError, check_page, listing_identity, pick_form_label, prepare_listing, verify_listing, verify_status,
+    OfferUpPageError, check_page, listing_identity, pick_form_label, prepare_listing, submit_listing, verify_listing,
+    verify_status,
 )
 from .viewer_policy import OFFERUP_HOME, offerup_url, profile_identity
 
@@ -61,6 +63,7 @@ class Viewer:
         self.profile = profile
         self.verified = False
         self.read_only = False
+        self.prepared = None
         self.resume_after = 0
         self.started = self.touched = time.monotonic()
         self.lock = asyncio.Lock()
@@ -262,12 +265,30 @@ class Viewer:
                 await self.page.mouse.wheel(0, amount)
             elif action == "prepare":
                 self.require_offerup_verification()
-                self.read_only = True
+                self.prepared = None
+                await prepare_listing(self.page, data["values"], data["labels"], data["photos"])
+                token = secrets.token_urlsafe(24)
+                self.prepared = (token, self.page, data["values"], data["labels"], len(data["photos"]))
+                return {"token": token}
+            elif action == "publish":
+                if (not self.profile or not self.verified or not self.prepared
+                        or self.prepared[:2] != (data.get("token"), self.page)):
+                    raise OfferUpPageError("Fill the approved draft in this OfferUp viewer first.", "post_not_attempted")
                 try:
-                    await prepare_listing(self.page, data["values"], data["labels"], data["photos"])
-                finally:
-                    self.read_only = False
-                return {}
+                    identity = await self.read_offerup_account()
+                except (ViewerError, OfferUpPageError) as error:
+                    raise OfferUpPageError(str(error), "post_not_attempted") from None
+                if identity != self.profile:
+                    self.verified = False
+                    raise OfferUpPageError("The signed-in OfferUp seller changed. Verify the correct account before posting.",
+                                           "post_not_attempted")
+                prepared, self.prepared = self.prepared, None
+                try:
+                    return await submit_listing(self.page, *prepared[2:])
+                except OfferUpPageError as error:
+                    if error.code == "post_not_attempted":
+                        self.prepared = prepared
+                    raise
             elif action in {"readback", "status", "showlisting"}:
                 self.require_offerup_verification()
                 if time.monotonic() < self.resume_after:
@@ -434,7 +455,8 @@ def make_handler(service, loop, secret):
                 return
             future = asyncio.run_coroutine_threadsafe(service.request(*match.groups(), data), loop)
             try:
-                result = future.result(timeout={"inbox": 48, "prepare": 26, "readback": 26, "status": 26}.get(match[2], 14))
+                result = future.result(timeout={"inbox": 48, "prepare": 26, "publish": 32,
+                                                "readback": 26, "status": 26}.get(match[2], 14))
             except OfferUpPageError as error:
                 self.reply(409, {"error": str(error), "code": error.code})
             except ViewerError as error:

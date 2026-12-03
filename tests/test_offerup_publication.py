@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 
 import pytest
@@ -6,8 +7,10 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from deploy.offerup_page import OfferUpPageError, pick_form_label, prepare_listing, verify_listing, verify_status
-from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Listing, ListingDraft
+from deploy.offerup_page import OfferUpPageError, pick_form_label, prepare_listing, submit_listing, verify_listing, verify_status
+from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Listing, ListingDraft, Operation, OperationState
+from resale.operations import mark_sold
+from resale.workflow_viewer import ViewerError
 from resale.workflow_sessions import save_session
 from tests.test_workflow import priced, reviewed
 
@@ -121,8 +124,101 @@ def test_offerup_form_preparer_and_readback_against_controlled_page():
     asyncio.run(test())
 
 
+def test_offerup_chooser_and_confirmed_submit():
+    api = pytest.importorskip("playwright.async_api")
+    from deploy.browser_viewer import Viewer
+
+    async def test():
+        async with api.async_playwright() as tools:
+            browser = await tools.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            context = await browser.new_context(offline=True, service_workers="block")
+            page = await context.new_page()
+            submissions = []
+            uploads = []
+            signed_in_id = 123
+            form = """
+              <div role="dialog" aria-label="Post an item">
+                <form id="post" method="post" action="/post-test">
+                  <p id="count">0 / 12 Photos</p>
+                  <button type="button" onclick="selectPhotos()">Add photos</button>
+                  <label>Title <input name="title"></label>
+                  <label>Description (Optional) <textarea name="description"></textarea></label>
+                  <label>Price <input name="price"></label>
+                </form>
+                <button form="post" type="submit">Post item</button>
+              </div>
+              <script>
+                function selectPhotos() {
+                  const input = document.createElement('input');
+                  input.type = 'file';
+                  input.multiple = true;
+                  input.hidden = true;
+                  document.body.append(input);
+                  input.addEventListener('change', async () => {
+                    const response = await fetch('/photo-test', {method: 'POST', body: input.files[0]});
+                    if (response.ok) document.querySelector('#count').textContent = input.files.length + ' / 12 Photos';
+                  });
+                  input.click();
+                }
+              </script>
+            """
+
+            async def route(handler):
+                if handler.request.method == "POST" and handler.request.url.endswith("/photo-test"):
+                    assert not viewer.read_only
+                    uploads.append(handler.request.post_data_buffer)
+                    await handler.fulfill(status=201, body="Photo accepted by fixture")
+                elif handler.request.method == "POST":
+                    submissions.append(handler.request.post_data)
+                    await handler.fulfill(status=303, headers={"Location": ITEM_URL})
+                else:
+                    ref = f"User:{signed_in_id}"
+                    state = {"ROOT_QUERY": {"me": {"__ref": ref}}, ref: {"__typename": "User", "id": signed_in_id}}
+                    data = json.dumps({"props": {"pageProps": {"initialApolloState": state}}})
+                    signed_in_form = form + f'<script id="__NEXT_DATA__" type="application/json">{data}</script>'
+                    await handler.fulfill(content_type="text/html", body=signed_in_form if handler.request.url.endswith("/") else "Posted")
+
+            await context.route("**/*", route)
+            await page.goto("https://offerup.com/")
+            values = {"title": "Approved title", "description": "Approved copy", "price": "125.00"}
+            labels = {"title": "Title", "description": "Description", "price": "Price"}
+            photos = [{"name": "approved.jpg", "buffer": "AQID"}]
+            viewer = Viewer(context, page, None, PROFILE)
+            viewer.verified = True
+            token = (await viewer.command("prepare", {"values": values, "labels": labels, "photos": photos}))["token"]
+            await page.get_by_text("1 / 12 Photos", exact=True).wait_for(timeout=4_000)
+            assert uploads == [b"\x01\x02\x03"]
+            assert not submissions
+            with pytest.raises(OfferUpPageError, match="already shows photos"):
+                await prepare_listing(page, values, labels, photos)
+            with pytest.raises(OfferUpPageError, match="approved photo count") as excluded:
+                await submit_listing(page, values, labels, 2)
+            assert excluded.value.code == "post_not_attempted" and not submissions
+            await page.get_by_label("Title").fill("Changed title")
+            with pytest.raises(OfferUpPageError, match="differs from the approved draft"):
+                await submit_listing(page, values, labels, 1)
+            assert not submissions
+            await page.get_by_label("Title").fill(values["title"])
+            signed_in_id = 456
+            with pytest.raises(OfferUpPageError, match="signed-in OfferUp seller changed"):
+                await viewer.command("publish", {"token": token})
+            assert not submissions
+            signed_in_id = 123
+            await viewer.command("verify", {})
+            assert (await viewer.command("publish", {"token": token}))["url"] == ITEM_URL
+            with pytest.raises(OfferUpPageError, match="Fill the approved draft"):
+                await viewer.command("publish", {"token": token})
+            assert len(submissions) == 1 and "title=Approved+title" in submissions[0]
+            await browser.close()
+
+    asyncio.run(test())
+
+
 @pytest.mark.django_db
-def test_offerup_registration_requires_approved_draft_and_provider_evidence(owner_client, owner, priced, settings, monkeypatch):
+@pytest.mark.parametrize("sold_during_post", [False, True])
+def test_offerup_registration_requires_approved_draft_and_provider_evidence(
+    owner_client, owner, priced, settings, monkeypatch, sold_during_post,
+):
     settings.SECRET_KEY = "private-offerup-pilot-test-secret-for-encrypted-sessions"
     settings.BROWSER_VIEWER_URL = "http://private-viewer.invalid"
     settings.BROWSER_VIEWER_KEY = "viewer-secret-used-for-unit-tests-only"
@@ -154,9 +250,14 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(owne
     assert b"Fill approved fields" in draft_page and b"Photo input label (optional)" in draft_page
     calls = []
     evidence = {"url": "https://example.org/fake", "remote_id": "fake"}
+    post_error = ""
 
     def viewer(key, action, data):
         calls.append((key, action, data))
+        if action == "prepare":
+            return {"token": "viewer-preparation-token"}
+        if action == "publish" and post_error:
+            raise ViewerError("Fixture post diagnostic", code=post_error)
         return evidence
 
     monkeypatch.setattr("resale.workflow_offerup.viewer_request", viewer)
@@ -173,15 +274,50 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(owne
     assert len(calls[-1][2]["photos"]) == 1
     owner_client.post(verify, readback)
     assert not Listing.objects.exists()
+    publish = reverse("post_offerup_draft", args=[draft.pk])
+    assert b"Post on OfferUp" in owner_client.get(draft_url).content
+    owner_client.post(publish)
+    assert not any(action == "publish" for _, action, _ in calls)
+    post_error = "post_not_attempted"
+    owner_client.post(publish, {"confirm_post": "yes"})
+    assert Operation.objects.get().state == OperationState.FAILED
+    post_error = "post_unverified"
+    owner_client.post(publish, {"confirm_post": "yes"})
+    assert Operation.objects.get().state == OperationState.PENDING
+    clear_post = reverse("clear_offerup_post", args=[draft.pk])
+    owner_client.post(clear_post)
+    assert Operation.objects.get().state == OperationState.PENDING
+    owner_client.post(clear_post, {"confirmed_absent": "yes", "attempt": Operation.objects.get().attempts})
+    assert Operation.objects.get().state == OperationState.CANCELED
+    owner_client.post(prepare, {"title": "Title", "description": "Description", "price": "Price", "photos": "Photos"})
+    post_error = ""
     evidence = {"url": ITEM_URL, "remote_id": ITEM_URL.split("/")[-1]}
+    owner_client.post(publish, {"confirm_post": "yes"})
+    assert calls[-1] == ("private-viewer", "publish", {"token": "viewer-preparation-token"})
+    assert Operation.objects.get().state == OperationState.PENDING and not Listing.objects.exists()
+    owner_client.post(publish, {"confirm_post": "yes"})
+    assert sum(action == "publish" for _, action, _ in calls) == 3
+    owner_client.post(clear_post, {"confirmed_absent": "yes", "attempt": Operation.objects.get().attempts})
+    assert Operation.objects.get().state == OperationState.PENDING
+    if sold_during_post:
+        mark_sold(priced)
+        assert b"Verify pending OfferUp post" in owner_client.get(item_url).content
     session = owner_client.session
     session["browser_viewer"] = {"account": account.pk, "id": "resumed-viewer", "profile": PROFILE}
+    session.pop("offerup_prepared")
     session.save()
     assert owner_client.post(verify, readback).url == reverse("detail", args=[priced.pk])
     account.refresh_from_db()
     assert account.offerup_form_labels["form"]["photos"] == "Photos"
     listing = Listing.objects.get()
+    operation = Operation.objects.get(kind="publish")
+    assert operation.state == OperationState.VERIFIED and operation.listing == listing
     assert listing.browser_account == account and listing.verification_source == "marketplace"
     assert listing.url == ITEM_URL and owner_client.post(verify, readback).status_code == 404
     item_page = owner_client.get(item_url).content
-    assert b"View tracked OfferUp listing" in item_page and draft_url.encode() not in item_page
+    assert draft_url.encode() not in item_page
+    if sold_during_post:
+        assert listing.state == "requires_manual_action"
+        assert Operation.objects.get(kind="end").listing == listing
+    else:
+        assert b"View tracked OfferUp listing" in item_page

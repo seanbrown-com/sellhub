@@ -7,7 +7,7 @@ The Settings support screen resolves capabilities against the signed-in owner's 
 | eBay US | Official OAuth with selected API environment | Publish, exact offer readback and withdraw. Edit in seller dashboard. | Status for tracked offers, including explicit sold quantity. | Official read, exact tracked item association. |
 | Reverb | Official shop token with selected API environment | Publish, exact SKU readback and withdrawal. Edit in seller dashboard. | Scope-gated seller inventory preview, bounded pagination. | Unavailable. |
 | Etsy | Official OAuth for USD shop | Eligible publication, exact shop/listing readback and deactivation. Edit in seller dashboard. | Scope-gated active listings preview. | Unavailable. |
-| OfferUp | Account-scoped assisted browser pilot | Owner submits and changes listings. Separate grants gate field preparation, status and removal checks. | Tracked listing verification only. | Separate read grant and saved mapping. |
+| OfferUp | Account-scoped assisted browser pilot | Browser submission after owner review and confirmation. The owner changes listings in OfferUp. Separate grants gate publishing, status and removal checks. | Tracked listing verification only. | Separate read grant and saved mapping. |
 | Facebook Marketplace | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
 | Mercari US | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
 | Vinted | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
