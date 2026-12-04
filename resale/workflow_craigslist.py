@@ -12,7 +12,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_POST
 
-from .drafts import CraigslistDetailsForm, craigslist_defaults
+from .drafts import CraigslistDetailsForm, craigslist_details
 from .inventory import audit
 from .models import BrowserWorkflowAccount, Channel, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
 from .operations import end_job, refresh_item
@@ -57,16 +57,19 @@ def approved_values(draft, *, reconcile=False):
             or item.listings.filter(channel=Channel.CRAIGSLIST).exclude(state__in=Listing.CLOSED).exists()):
         raise ProviderError("Review the current Craigslist draft and check whether an open listing already exists.")
     price_text = f"{price:.0f}" if price == price.to_integral_value() else f"{price:.2f}"
+    details = craigslist_details(item, values)
+    details.pop("subarea")
     return {"title": values["title"], "description": values["body"].replace("\r\n", "\n"), "price": price_text,
-            **{field: values.get(field, "") for field in CraigslistDetailsForm.base_fields if field != "subarea"}}
+            **details}
 
 
 def draft_page(request, draft, account, details_form=None):
+    details = craigslist_details(draft.item, draft.snapshot)
     return render(request, "resale/craigslist_draft.html", {
         "draft": draft, "item": draft.item, "account": account, "url_form": PublicListingForm(),
-        "details_form": details_form if details_form is not None else CraigslistDetailsForm(
-            initial={**craigslist_defaults(draft.item), **draft.snapshot},
-        ),
+        "details_form": details_form if details_form is not None else CraigslistDetailsForm(initial=details),
+        "missing_details": [CraigslistDetailsForm.base_fields[field].label
+                            for field in ("manufacturer", "model_number", "condition_code") if not details[field]],
         "photo_choices": enumerate(draft.snapshot.get("photo_ids", []), 1),
     })
 
@@ -100,7 +103,7 @@ def craigslist_prepare(request, pk):
                 draft.refresh_from_db()
                 draft.item = item
                 approved_values(draft)
-                draft.snapshot = {**draft.snapshot, **form.cleaned_data}
+                draft.snapshot = {**draft.snapshot, **craigslist_details(item, form.cleaned_data)}
                 draft.save(update_fields=["snapshot"])
             action = "start" if action == "save_start" else "fill"
         values = approved_values(draft)

@@ -9,8 +9,9 @@
   {% if account %}
   <p><a href="{% url 'interactive_viewer' account.pk %}" target="_blank" rel="noopener">Open Craigslist browser</a> · {{ account.label }}</p>
   {% if not item.frozen %}
-  <details{% if not draft.snapshot.zip_code or details_form.errors %} open{% endif %}>
+  <details{% if not draft.snapshot.zip_code or missing_details or details_form.errors %} open{% endif %}>
     <summary>Craigslist posting details</summary>
+    {% if missing_details %}<p class="notice">Review these fields for your Craigslist listing when applicable. {{ missing_details|join:", " }}</p>{% endif %}
     <form method="post" action="{% url 'craigslist_prepare' draft.pk %}" class="flow">
       {% csrf_token %}{{ details_form.as_p }}
       <p>Reply options are CL mail relay and CL chat. The browser stops on the posting details page.</p>

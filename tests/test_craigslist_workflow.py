@@ -8,7 +8,8 @@ from django.urls import reverse
 from deploy.browser_egress import Relay
 from deploy.craigslist_page import CraigslistPageError, seller_fingerprint
 from deploy.viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing
-from resale.models import BrowserWorkflowAccount, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
+from resale.drafts import craigslist_details
+from resale.models import BrowserWorkflowAccount, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
 from resale.workflow_viewer import ViewerError
 from tests.test_workflow import priced, reviewed
 
@@ -29,6 +30,20 @@ def test_craigslist_relay_and_listing_boundaries(monkeypatch):
     for candidate in (PUBLIC.replace("seattle", "post"), PUBLIC.replace("https:", "http:"),
                       PUBLIC.replace(".org/", ".org.example.test/"), "https://accounts.craigslist.org/login/home"):
         assert craigslist_listing(candidate) is None
+
+
+def test_craigslist_details_default_to_verified_facts_and_preserve_overrides():
+    item = Item(facts={"brand": "Western Digital", "part_number": "WD4005FBX"}, condition="Used (Good)")
+    details = craigslist_details(item, {"manufacturer": "", "model_number": "", "condition_code": ""})
+    assert details["manufacturer"] == "Western Digital"
+    assert details["model_number"] == "WD4005FBX"
+    assert details["condition_code"] == "good"
+    assert details["dimensions"] == ""
+    details = craigslist_details(item, {"model_number": "Seller-approved model", "condition_code": "fair"})
+    assert details["model_number"] == "Seller-approved model"
+    assert details["condition_code"] == "fair"
+    item.condition = "Used; no obvious external damage visible"
+    assert craigslist_details(item, {})["condition_code"] == ""
 
 
 def test_craigslist_viewer_commands_against_local_browser_fixture():
@@ -129,8 +144,12 @@ def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_revie
                 post + "details": '''<form action="publish" method="post">
                     <input id="PostingTitle"><textarea id="PostingBody"></textarea><input id="price">
                     <label>ZIP code <input name="postal"></label>
-                    <label>make / manufacturer <input name="make"></label>
-                    <label>model name / number <input name="model-number"></label>
+                    <input name="make" id="make" hidden>
+                    <input name="model-number" id="model_number" hidden>
+                    <script>setTimeout(() => {
+                        document.querySelector('#make').hidden = false;
+                        document.querySelector('#model_number').hidden = false;
+                    }, 350)</script>
                     <label>size / dimensions <input name="dimensions"></label>
                     <label>condition <select name="condition"><option value="">-</option>
                         <option value="excellent">excellent</option><option value="good">good</option></select></label>
@@ -166,8 +185,18 @@ def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_revie
                 assert await page.locator(selector).input_value() == values[key]
             assert await page.locator("[name=chat]").is_checked()
             assert not await page.locator("[name=phone]").is_checked()
-            await viewer.command("clstart", {**preparation, "values": {**values, "dimensions": "10 x 8 x 2 in"}})
+            await page.locator("[name=condition]").evaluate('''field => {
+                field.outerHTML = `<input role="combobox" aria-label="condition" readonly value="-"
+                    onclick="setTimeout(() => document.getElementById('grades').hidden = false, 150)">
+                    <div id="grades" role="listbox" hidden>
+                    <button type="button" role="option"
+                        onclick="document.querySelector('[role=combobox]').value = 'fair'; this.parentElement.hidden = true">Fair</button>
+                    </div>`;
+            }''')
+            await viewer.command("clstart", {**preparation, "values": {**values, "dimensions": "10 x 8 x 2 in",
+                                                                       "condition_code": "fair"}})
             assert await page.locator("[name=dimensions]").input_value() == "10 x 8 x 2 in"
+            assert await page.get_by_role("combobox", name="condition").input_value() == "fair"
             assert len(submissions) == 3
             with pytest.raises(CraigslistPageError, match="one exact match for Bellevue"):
                 await viewer.command("clstart", {**preparation, "subarea": "Bellevue"})
@@ -228,6 +257,14 @@ def test_craigslist_keeps_publication_and_removal_unverified_when_readback_fails
     prepare = reverse("craigslist_prepare", args=[draft.pk])
     owner_client.post(prepare, {"action": "start"})
     assert not any(action == "clstart" for action, _ in calls)
+    draft.snapshot.update(subarea="Tacoma / Pierce", zip_code="98391")
+    draft.save(update_fields=["snapshot"])
+    response = owner_client.post(prepare, {"action": "start"}, follow=True)
+    assert calls[-1][0] == "clstart"
+    assert calls[-1][1]["values"]["manufacturer"] == "Zildjian"
+    assert calls[-1][1]["values"]["model_number"] == "A Custom"
+    assert not calls[-1][1]["values"]["condition_code"]
+    assert b"Review these fields for your Craigslist listing when applicable. Craigslist condition" in response.content
     owner_client.post(prepare, {"action": "save_start", "subarea": "Tacoma / Pierce", "zip_code": "98391",
                                 "manufacturer": "Western Digital", "model_number": "WD4005FZBX", "condition_code": "good"})
     assert calls[-1] == ("clstart", {"draft": draft.pk, "subarea": "Tacoma / Pierce", "category": "Electronics",

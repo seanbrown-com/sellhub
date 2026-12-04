@@ -23,8 +23,10 @@ class CraigslistDetailsForm(forms.Form):
                               help_text="Use the exact Craigslist label, such as Tacoma / Pierce. Leave blank if the site has no subareas.")
     zip_code = forms.RegexField(r"\A[0-9]{5}\Z", max_length=5, required=False, label="ZIP code",
                                 help_text="Enter a five-digit ZIP code for browser preparation.")
-    manufacturer = forms.CharField(max_length=120, required=False, label="Make / manufacturer")
-    model_number = forms.CharField(max_length=120, required=False, label="Model name / number")
+    manufacturer = forms.CharField(max_length=120, required=False, label="Make / manufacturer",
+                                   help_text="Defaults to the verified item brand.")
+    model_number = forms.CharField(max_length=120, required=False, label="Model name / number",
+                                   help_text="Defaults to the verified model or manufacturer part number.")
     dimensions = forms.CharField(max_length=120, required=False, label="Size / dimensions",
                                   help_text="Use physical dimensions when applicable.")
     condition_code = forms.ChoiceField(required=False, label="Craigslist condition", choices=[("", "Select condition"),
@@ -35,9 +37,14 @@ class CraigslistDetailsForm(forms.Form):
 def craigslist_defaults(item):
     facts = {key: str(item.facts.get(key) or "").strip() for key in ("brand", "model", "part_number")}
     facts = {key: value for key, value in facts.items() if value.casefold() not in {"unknown", "n/a", "not applicable"}}
-    condition = " ".join(item.condition.lower().replace("-", " ").split()).removeprefix("used ")
+    condition = " ".join(item.condition.lower().translate(str.maketrans("-(),:", "     ")).split()).removeprefix("used ")
     return {"manufacturer": facts.get("brand", ""), "model_number": facts.get("model") or facts.get("part_number", ""),
             "condition_code": condition if condition in dict(CraigslistDetailsForm.base_fields["condition_code"].choices) else ""}
+
+
+def craigslist_details(item, snapshot):
+    defaults = craigslist_defaults(item)
+    return {field: snapshot.get(field) or defaults.get(field, "") for field in CraigslistDetailsForm.base_fields}
 
 
 def master(item):

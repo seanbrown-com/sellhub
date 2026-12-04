@@ -63,12 +63,12 @@ async def dashboard(page, fingerprint):
 
 
 async def text_field(page, selector, label):
-    field = page.locator(selector).filter(visible=True)
-    if not await field.count():
-        name = TITLE_LABEL if label == "posting title" else label_pattern(label)
-        field = page.get_by_label(name).filter(visible=True)
-    if await field.count() != 1 or not await field.is_visible() or not await field.is_editable():
-        raise CraigslistPageError(f"Craigslist did not show one editable {label} field. Check the posting form in the viewer.")
+    name = TITLE_LABEL if label == "posting title" else label_pattern(label)
+    field = page.locator(selector).or_(page.get_by_label(name)).filter(visible=True)
+    message = f"Craigslist did not show one editable {label} field. Check the posting form in the viewer."
+    await wait_for_posting_control(field, message)
+    if await field.count() != 1 or not await field.is_editable():
+        raise CraigslistPageError(message)
     return field
 
 
@@ -80,8 +80,8 @@ async def fill_details(page, values, *, reply_options=False):
         ("description", "#PostingBody, textarea[name=PostingBody]", "description"),
         ("price", "#price, input[name=price]", "price"),
         ("zip_code", "#postal_code, input[name=postal], input[name=postal_code]", "ZIP code"),
-        ("manufacturer", "#manufacturer, input[name=manufacturer]", "make / manufacturer"),
-        ("model_number", "#model, input[name=model]", "model name / number"),
+        ("manufacturer", "input#manufacturer, input#make, input[name=manufacturer], input[name=make]", "make / manufacturer"),
+        ("model_number", "input#model, input#model_number, input[name=model], input[name=model_number]", "model name / number"),
         ("dimensions", "#size, input[name=size]", "size / dimensions"),
     )
     for key, selector, label in fields:
@@ -99,11 +99,16 @@ async def fill_details(page, values, *, reply_options=False):
 
 
 async def select_condition(page, condition):
+    label = label_pattern("condition")
     control = page.locator("select#condition, select[name=condition]").or_(
-        page.get_by_label(label_pattern("condition")),
+        page.get_by_label(label),
+    ).or_(
+        page.get_by_role("combobox", name=label),
     ).filter(visible=True)
+    message = "Craigslist did not show one condition control. Choose the approved condition in the viewer."
+    await wait_for_posting_control(control, message)
     if await control.count() != 1:
-        raise CraigslistPageError("Craigslist did not show one condition control. Choose the approved condition in the viewer.")
+        raise CraigslistPageError(message)
     if await control.evaluate("element => element.tagName") == "SELECT":
         options = await control.locator("option").evaluate_all(
             "options => options.map(option => ({label: option.label, value: option.value, disabled: option.disabled}))",
@@ -117,9 +122,11 @@ async def select_condition(page, condition):
     else:
         await control.click(timeout=2_000)
         option = page.get_by_role("option", name=label_pattern(condition)).filter(visible=True)
+        await wait_for_posting_control(option, "Craigslist did not offer the approved condition. Check it in the viewer.")
         if await option.count() == 1:
             await option.click(timeout=2_000)
-            if label_pattern(condition).fullmatch(await control.inner_text()):
+            selected = await control.evaluate("element => element.value || element.innerText")
+            if label_pattern(condition).fullmatch(selected or ""):
                 return
     raise CraigslistPageError("Craigslist did not select the approved condition. Check it in the viewer.")
 
