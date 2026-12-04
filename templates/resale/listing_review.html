@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block title %}Review selected listings · Sell Hub{% endblock %}
+{% block content %}
+<div class="review-overlay">
+  <dialog open class="panel review-dialog flow" data-page-dialog aria-labelledby="selected-heading">
+    <div class="section-head"><div><h1 id="selected-heading">Review selected listings</h1><p class="muted">{{ item }}</p></div>
+      <a class="button" data-return-to-item href="{% url 'detail' item.pk %}#previews">Back to item</a></div>
+    <div data-review-notices></div>
+    {% for entry, draft in rows %}
+    <article class="listing flow">
+      <div class="section-head"><h2>{{ draft.get_channel_display }}</h2><span>USD {{ draft.snapshot.price }}</span></div>
+      {% if entry.channel == 'offerup' or entry.channel == 'craigslist' %}
+        {% if entry.review %}
+        <button type="button" class="review-thumbnail" data-dialog-open="screenshot-{{ entry.channel }}" aria-label="Enlarge {{ draft.get_channel_display }} preview">
+          <img src="{% url 'listing_review_image' item.pk entry.channel %}" alt="{{ draft.get_channel_display }} listing preview">
+        </button>
+        <dialog id="screenshot-{{ entry.channel }}" class="review-dialog screenshot-dialog">
+          <div class="section-head"><h2>{{ draft.get_channel_display }} preview</h2><button type="button" data-dialog-close>Close</button></div>
+          <img src="{% url 'listing_review_image' item.pk entry.channel %}" alt="Full {{ draft.get_channel_display }} listing preview">
+        </dialog>
+        {% else %}<p>Keep the seller browser open while Sell Hub prepares the listing. If the site needs input, continue in the viewer and capture the final preview.</p>{% endif %}
+        <div class="inline">
+          {% if entry.channel == 'offerup' %}<a href="{% url 'offerup_draft' draft.pk %}" target="_blank" rel="noopener">Prepare OfferUp</a>
+          {% else %}<a href="{% url 'craigslist_draft' draft.pk %}" target="_blank" rel="noopener">Prepare Craigslist</a>{% endif %}
+          <form method="post" action="{% url 'capture_listing_review' item.pk entry.channel %}">{% csrf_token %}<button>{% if entry.review %}Refresh preview{% else %}Capture preview{% endif %}</button></form>
+          {% if not entry.review %}
+          <form method="post" action="{% url 'capture_listing_review' item.pk entry.channel %}" {% if auto_prepare %}data-prepare-listing{% endif %}>
+            {% csrf_token %}<input type="hidden" name="prepare" value="1"><button>Prepare and capture</button>
+          </form>
+          {% endif %}
+        </div>
+      {% else %}<p>{{ draft.snapshot.title }} · API publication</p>{% endif %}
+    </article>
+    {% endfor %}
+    <form method="post" action="{% url 'publish_review' item.pk %}">
+      {% csrf_token %}<button type="submit" class="primary" {% if not ready %}disabled{% endif %}>Publish</button>
+    </form>
+  </dialog>
+</div>
+{% endblock %}

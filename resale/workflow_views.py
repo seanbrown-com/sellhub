@@ -158,6 +158,8 @@ def save_version(definition, document):
 
 @never_cache
 def workflows(request):
+    if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
+        return redirect("/connections/#browser-integrations")
     form = ImportWorkflowForm(initial={"name": "Demo listing", "content": json.dumps(EXAMPLE_WORKFLOW, indent=2)})
     return render(request, "resale/workflows.html", {
         "definitions": WorkflowDefinition.objects.filter(owner=request.user).order_by("-created_at"),
@@ -343,7 +345,7 @@ def add_browser_account(request):
             messages.error(request, "An account with this marketplace and label already exists.")
     else:
         messages.error(request, "Choose a marketplace and enter an account label.")
-    return redirect("browser_accounts")
+    return redirect("/connections/#browser-integrations") if request.POST.get("settings") == "1" else redirect("browser_accounts")
 
 
 @require_POST
@@ -351,7 +353,7 @@ def add_browser_account(request):
 def revoke_browser_account(request, pk):
     account = get_object_or_404(BrowserWorkflowAccount, pk=pk, owner=request.user)
     revoke_account(account)
-    return redirect("browser_accounts")
+    return redirect("/connections/#browser-integrations") if request.POST.get("settings") == "1" else redirect("browser_accounts")
 
 
 @require_POST

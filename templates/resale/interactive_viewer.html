@@ -1,7 +1,9 @@
 {% extends 'base.html' %}
 {% block title %}Seller browser · Sell Hub{% endblock %}
 {% block content %}
-<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+{% if account.marketplace == 'offerup' or account.marketplace == 'craigslist' %}
+<a class="back" href="{% url 'connections' %}#browser-integrations">← Browser-based integrations</a>
+{% else %}<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>{% endif %}
 <div class="page-title"><div><h1>{% if live %}{{ account.get_marketplace_display }} browser{% else %}Interactive demo browser{% endif %}</h1><p class="muted">{{ account.label }}</p></div></div>
 <section class="panel flow">
   {% if viewer_needs_resume %}<p class="notice">Reopen the viewer to continue.</p>{% endif %}

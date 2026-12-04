@@ -14,11 +14,12 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from playwright.async_api import Error as PlaywrightError, async_playwright
 
 from .craigslist_page import (
-    CraigslistPageError, add_photos, dashboard, fill_details, open_posting_form, verify_listing as craigslist_verify,
+    CraigslistPageError, add_photos, advance_to_review, dashboard, fill_details, open_posting_form, review_publish_button, submit_review,
+    verify_listing as craigslist_verify,
 )
 from .offerup_inbox import extract_inbox
 from .offerup_page import (
-    OfferUpPageError, check_page, listing_identity, pick_form_label, prepare_listing, submit_listing, verify_listing,
+    OfferUpPageError, check_page, check_post_button, listing_identity, open_posting_dialog, pick_form_label, prepare_listing, submit_listing, verify_listing,
     verify_status,
 )
 from .viewer_policy import (
@@ -106,6 +107,7 @@ class Viewer:
         self.profile = profile
         self.craigslist_identity = craigslist_identity
         self.craigslist_preparation = None
+        self.listing_review = None
         self.verified = False
         self.read_only = False
         self.prepared = None
@@ -296,14 +298,15 @@ class Viewer:
     async def craigslist_command(self, action, data):
         if not self.craigslist_identity or (action != "verify" and not self.verified):
             raise CraigslistPageError("Verify the Craigslist seller session first.")
-        if action == "clstart":
+        if action in {"clstart", "clstage"}:
             signature = (data["draft"], data["subarea"], data["category"], self.page)
             if self.craigslist_preparation != (signature, self.page.url):
                 self.craigslist_preparation = None
                 await open_posting_form(self.page, self.craigslist_identity, data["subarea"], data["category"])
                 self.craigslist_preparation = (signature, self.page.url)
                 await fill_details(self.page, data["values"], reply_options=True)
-                return {}
+                if action == "clstart":
+                    return {}
         self.read_only = True
         check = await self.context.new_page()
         try:
@@ -325,9 +328,42 @@ class Viewer:
             return {"identity": self.craigslist_identity, "storage": await self.context.storage_state()}
         if action in {"clstart", "clfill"}:
             await fill_details(self.page, data["values"], reply_options=action == "clstart" or data.get("reply_options") is True)
+            if action == "clfill" and data.get("draft"):
+                signature = (data["draft"], data["subarea"], data["category"], self.page)
+                self.craigslist_preparation = (signature, self.page.url)
         elif action == "clphotos":
             await add_photos(self.page, data["photos"])
+        elif action == "clstage":
+            await advance_to_review(self.page, data["values"], data["photos"])
         return {}
+
+    async def review_image(self):
+        return await self.page.screenshot(type="jpeg", quality=70, full_page=True, scale="css",
+                                          animations="disabled", caret="hide", timeout=6_000)
+
+    async def capture_listing_review(self, data):
+        if not self.verified:
+            raise ViewerError("Verify the seller session before capturing a listing preview.")
+        if self.craigslist_identity:
+            signature = self.craigslist_preparation[0] if self.craigslist_preparation else ()
+            if not signature or signature[0] != data.get("draft") or signature[-1] is not self.page:
+                raise ViewerError("Prepare this Craigslist item in the viewer first.")
+            await review_publish_button(self.page, data["values"], data["photo_count"])
+        elif self.profile and self.prepared and self.prepared[:2] == (data.get("token"), self.page):
+            await check_post_button(self.page, *self.prepared[2:])
+        else:
+            raise ViewerError("Fill this approved listing and add its photos in the viewer first.")
+        image = await self.review_image()
+        token = secrets.token_urlsafe(24)
+        self.listing_review = (token, self.page, self.page.url, image, data)
+        return {"review": token}
+
+    async def checked_listing_review(self, token):
+        review = self.listing_review
+        if (not review or review[:3] != (token, self.page, self.page.url) or not self.verified
+                or await self.review_image() != review[3]):
+            raise ViewerError("The marketplace preview changed. Capture it again before publishing.")
+        return review
 
     async def command(self, action, data):
         async with self.lock:
@@ -383,11 +419,35 @@ class Viewer:
                 if type(amount) is not int or amount not in (-400, 400):
                     raise ViewerError("Choose a scroll direction.")
                 await self.page.mouse.wheel(0, amount)
-            elif action in {"clstart", "clfill", "clphotos", "clverify", "clended"}:
+            elif action in {"clstart", "clstage", "clfill", "clphotos", "clverify", "clended"}:
                 return await self.craigslist_command(action, data)
+            elif action == "capturereview":
+                return await self.capture_listing_review(data)
+            elif action == "reviewimage":
+                if not self.listing_review or self.listing_review[0] != data.get("review"):
+                    raise ViewerError("Capture the current listing preview again.")
+                return {"image": b64encode(self.listing_review[3]).decode()}
+            elif action == "checkreview":
+                await self.checked_listing_review(data.get("review"))
+                return {}
+            elif action == "clpublish":
+                if not self.craigslist_identity:
+                    raise ViewerError("Open the verified Craigslist seller browser.")
+                review = await self.checked_listing_review(data.get("review"))
+                self.read_only = True
+                check = await self.context.new_page()
+                try:
+                    await dashboard(check, self.craigslist_identity)
+                finally:
+                    self.read_only = False
+                    await check.close()
+                self.listing_review = None
+                return await submit_review(self.page, review[4]["values"], review[4]["photo_count"])
             elif action == "prepare":
                 self.require_offerup_verification()
                 self.prepared = None
+                if data.get("open_post") is True:
+                    await open_posting_dialog(self.page, data["labels"])
                 location = await self.with_photo_transfer(
                     prepare_listing, data["values"], data["labels"], data["photos"],
                     data.get("location"), data.get("location_zip", ""),
@@ -396,6 +456,8 @@ class Viewer:
                 self.prepared = (token, self.page, data["values"], data["labels"], len(data["photos"]), location)
                 return {"token": token, "location": location}
             elif action == "publish":
+                if data.get("review"):
+                    await self.checked_listing_review(data["review"])
                 if (not self.profile or not self.verified or not self.prepared
                         or self.prepared[:2] != (data.get("token"), self.page)):
                     raise OfferUpPageError("Fill the approved draft in this OfferUp viewer first.", "post_not_attempted")
@@ -579,7 +641,8 @@ def make_handler(service, loop, secret):
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = {"prepare": 28 * 1024 * 1024, "clphotos": 28 * 1024 * 1024,
-                         "inbox": 512 * 1024, "start": 512 * 1024, "clfill": 64 * 1024, "clstart": 64 * 1024}.get(
+                         "inbox": 512 * 1024, "start": 512 * 1024, "clfill": 64 * 1024, "clstart": 64 * 1024,
+                         "capturereview": 64 * 1024, "clstage": 28 * 1024 * 1024}.get(
                     match[2] if match else "", 4096,
                 )
                 if not match or not 0 < size <= limit:
@@ -594,7 +657,8 @@ def make_handler(service, loop, secret):
             try:
                 result = future.result(timeout={"inbox": 48, "prepare": 40, "publish": 32,
                                                 "readback": 26, "status": 26, "clverify": 24, "clended": 24,
-                                                "clstart": 48, "clfill": 28, "clphotos": 22}.get(match[2], 14))
+                                                "clstart": 48, "clfill": 28, "clphotos": 22, "clpublish": 24,
+                                                "clstage": 49}.get(match[2], 14))
             except OfferUpPageError as error:
                 self.reply(409, {"error": str(error), "code": error.code})
             except (ViewerError, CraigslistPageError) as error:

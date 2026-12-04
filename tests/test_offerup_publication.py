@@ -384,7 +384,7 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
     })
     item_url = reverse("detail", args=[priced.pk])
     draft_url = reverse("offerup_draft", args=[draft.pk])
-    assert draft_url.encode() in owner_client.get(item_url).content
+    assert b"Select OfferUp" in owner_client.get(item_url).content
     draft_page = owner_client.get(draft_url).content
     assert reverse("interactive_viewer", args=[account.pk]).encode() in draft_page
     assert b"Fill approved fields" not in draft_page

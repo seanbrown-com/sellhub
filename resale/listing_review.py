@@ -1,0 +1,346 @@
+from base64 import b64decode, b64encode
+from datetime import timedelta
+
+from django.contrib import messages
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from django.http import Http404, HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST
+
+from . import marketplace_config, workflow_craigslist, workflow_offerup
+from .browser_settings import BROWSER_CHANNELS, integration_accounts
+from .channels import DIRECT, publish_environment
+from .drafts import DraftForm, draft_digest, eligibility, preview
+from .models import Channel, Connection, Item, Listing, ListingDraft, Operation, OperationKind, OperationState
+from .operations import approve_publish
+from .photo_manifest import file_payloads
+from .providers.base import ProviderError
+from .workflow_viewer import ViewerError, current_viewer, live_viewer_allowed, resume_saved_viewer, viewer_request
+
+
+SESSION_KEY = "listing_review"
+
+
+def connections_for(owner):
+    return {row.channel: row for row in Connection.objects.filter(owner=owner, enabled=True)
+            if row.encrypted_credentials and row.region == "US" and row.channel in DIRECT
+            and row.environment == publish_environment(row.channel, owner.pk) and marketplace_config.has_matching_application(row)}
+
+
+def browser_sellers(request):
+    accounts = {}
+    for account in integration_accounts(request.user).select_related("browser_session"):
+        session = getattr(account, "browser_session", None)
+        if (not session or not session.remote_identity or session.expires_at <= timezone.now()
+                or not live_viewer_allowed(account)):
+            continue
+        publishing_allowed = (workflow_offerup.offerup_viewer_allowed(account, "publish") if account.marketplace == Channel.OFFERUP
+                              else workflow_craigslist.craigslist_viewer_allowed(account, "publish"))
+        if publishing_allowed and (account.marketplace not in accounts
+                                   or current_viewer(request, account.marketplace).get("account") == account.pk):
+            accounts[account.marketplace] = account
+    return accounts
+
+
+def has_pending_post(item, channel):
+    prefix = workflow_craigslist.POST_KEY_PREFIX if channel == Channel.CRAIGSLIST else workflow_offerup.POST_KEY_PREFIX
+    return channel in BROWSER_CHANNELS and item.operations.filter(key__startswith=prefix, state=OperationState.PENDING).exists()
+
+
+def rows_for(request, item, connections):
+    browser = browser_sellers(request)
+    drafts = {draft.channel: draft for draft in item.drafts.filter(revision=item.revision).order_by("pk")}
+    open_listings = {listing.channel: listing for listing in item.listings.exclude(state__in=Listing.CLOSED)}
+    for channel in Channel:
+        if channel not in connections and channel not in browser:
+            continue
+        connection = connections.get(channel) or browser[channel]
+        initial = drafts[channel].snapshot if channel in drafts else draft_values(item, channel, connection)
+        allowed = eligibility(item, channel) and channel not in open_listings and not has_pending_post(item, channel)
+        yield {"channel": channel, "account": str(connection.account if channel in DIRECT else connection.label),
+               "environment": connection.environment if channel in DIRECT else "", "allowed": allowed,
+               "form": DraftForm(channel, prefix=channel, initial=initial), "current": open_listings.get(channel)}
+
+
+def draft_values(item, channel, seller):
+    if channel in DIRECT:
+        defaults = seller.defaults
+    else:
+        defaults = seller.listing_defaults
+    return preview(item, channel, defaults)
+
+
+def editable_draft(item, channel, seller):
+    if item.frozen or not item.approved_at or not item.ask or not item.floor or not item.photos.exists():
+        raise ValidationError("Confirm the item, asking price, minimum, and photos before preparing a listing.")
+    if not eligibility(item, channel) or item.listings.filter(channel=channel).exclude(state__in=Listing.CLOSED).exists():
+        raise ValidationError(f"Review eligibility or close the current {Channel(channel).label} listing first.")
+    if has_pending_post(item, channel):
+        raise ValidationError(f"Verify the pending {Channel(channel).label} attempt before preparing another listing.")
+    draft = item.drafts.filter(channel=channel, revision=item.revision, listing__isnull=True).order_by("-pk").first()
+    return draft or ListingDraft.objects.create(item=item, channel=channel, revision=item.revision,
+                                                snapshot=draft_values(item, channel, seller))
+
+
+def validated_snapshot(form, floor):
+    if not form.is_valid():
+        errors = "; ".join(f"{form.fields[key].label or key}: {' '.join(values)}"
+                           if key in form.fields else " ".join(values) for key, values in form.errors.items())
+        raise ValidationError(errors)
+    values = form.cleaned_data
+    if values["price"] < floor:
+        raise ValidationError("The marketplace price must meet the approved minimum.")
+    return {**values, "price": str(values["price"]), "reviewed": True}
+
+
+def edit_preview(request, item, channel):
+    sellers = {**connections_for(item.owner), **browser_sellers(request)}
+    if channel not in sellers:
+        raise ValidationError("Connect the marketplace before editing its preview.")
+    draft = editable_draft(item, channel, sellers[channel])
+    data = validated_snapshot(DraftForm(channel, request.POST, prefix=channel), item.floor)
+    draft.snapshot = data
+    draft.approved_at = None
+    draft.save(update_fields=["snapshot", "approved_at"])
+    return redirect(reverse("detail", args=[item.pk]) + "#previews")
+
+
+def reviewing_draft(request, draft):
+    return any(entry["draft"] == draft.pk and entry["digest"] == draft_digest(draft)
+               for entry in request.session.get(SESSION_KEY, {}).get("entries", []))
+
+
+def begin(request, item):
+    chosen = set(request.POST.getlist("marketplace"))
+    api = connections_for(item.owner)
+    browser = browser_sellers(request)
+    sellers = {**api, **browser}
+    if not chosen or not chosen <= sellers.keys():
+        raise ValidationError("Select at least one connected marketplace.")
+    photo_ids = list(item.photos.values_list("pk", flat=True))
+    drafts = []
+    for channel in Channel:
+        if channel not in chosen:
+            continue
+        draft = editable_draft(item, channel, sellers[channel])
+        try:
+            checked = validated_snapshot(DraftForm(channel, draft.snapshot), item.floor)
+        except ValidationError as error:
+            raise ValidationError(f"Edit the {channel.label} preview. {error.messages[0]}") from None
+        if draft.approved_at and (draft.snapshot.get("photo_ids") != photo_ids
+                                  or draft.snapshot.get("approved_floor") != str(item.floor)):
+            draft.approved_at = None
+        draft.snapshot = {**draft.snapshot, **checked}
+        draft.save(update_fields=["snapshot", "approved_at"])
+        drafts.append(draft)
+    browsers_to_approve = [draft.pk for draft in drafts if draft.channel in browser and not draft.approved_at]
+    if browsers_to_approve:
+        approve_publish(item, browsers_to_approve)
+        for draft in drafts:
+            draft.refresh_from_db()
+    request.session[SESSION_KEY] = {"item": str(item.pk), "revision": item.revision, "photos": photo_ids, "entries": [
+        {"draft": draft.pk, "channel": draft.channel, "seller": sellers[draft.channel].pk, "digest": draft_digest(draft)}
+        for draft in drafts
+    ]}
+    url = reverse("listing_review", args=[item.pk])
+    return redirect(url + ("?prepare=1" if chosen & browser.keys() else ""))
+
+
+def selection(request, item):
+    selected = request.session.get(SESSION_KEY, {})
+    if selected.get("item") != str(item.pk) or selected.get("revision") != item.revision or item.frozen:
+        raise ValidationError("Select marketplaces again after reviewing the current item.")
+    if list(item.photos.values_list("pk", flat=True)) != selected["photos"]:
+        raise ValidationError("The item photos changed. Preview the selected marketplaces again.")
+    drafts = item.drafts.in_bulk(entry["draft"] for entry in selected["entries"])
+    for entry in selected["entries"]:
+        draft = drafts.get(entry["draft"])
+        if not draft or draft_digest(draft) != entry["digest"]:
+            raise ValidationError("A marketplace draft changed. Preview the selected marketplaces again.")
+        if draft.approved_at and draft.snapshot.get("approved_floor") != str(item.floor):
+            raise ValidationError("The minimum price changed. Preview the selected marketplaces again.")
+    return selected, drafts
+
+
+def browser_session(request, entry):
+    if entry["channel"] == Channel.OFFERUP:
+        account, key = workflow_offerup.active_offerup_connection(request)
+    else:
+        account, key = workflow_craigslist.active_seller(request, "publish")
+    if entry["seller"] != account.pk:
+        raise ProviderError("Open the browser for the seller selected in this review.")
+    return account, key
+
+
+@never_cache
+def review_page(request, item_id):
+    item = get_object_or_404(Item, owner=request.user, pk=item_id)
+    try:
+        selected, drafts = selection(request, item)
+    except ValidationError as error:
+        messages.error(request, error.messages[0])
+        return redirect("detail", item_id=item.pk)
+    return render(request, "resale/listing_review.html", {
+        "item": item, "rows": [(entry, drafts[entry["draft"]]) for entry in selected["entries"]],
+        "ready": all(entry["channel"] in DIRECT or entry.get("review") for entry in selected["entries"]),
+        "auto_prepare": request.GET.get("prepare") == "1",
+    })
+
+
+@require_POST
+@never_cache
+def capture(request, item_id, channel):
+    item = get_object_or_404(Item, owner=request.user, pk=item_id)
+    prepare = request.POST.get("prepare") == "1"
+    try:
+        selected, drafts = selection(request, item)
+        entry = next((row for row in selected["entries"] if row["channel"] == channel and channel in BROWSER_CHANNELS), None)
+        if not entry:
+            raise Http404
+        if prepare:
+            seller = browser_sellers(request).get(channel)
+            if not seller or seller.pk != entry["seller"]:
+                raise ProviderError("Reconnect the selected seller before preparing its preview.")
+            resume_saved_viewer(request, seller)
+        account, key = browser_session(request, entry)
+        draft = drafts[entry["draft"]]
+        if channel == Channel.OFFERUP:
+            prepared = workflow_offerup.prepared_for(request, draft, account)
+            if prepare and not (prepared.get("token") and prepared.get("viewer") == key):
+                form = workflow_offerup.PrepareOfferUpForm({
+                    **{name: field.initial for name, field in workflow_offerup.FormLabels.base_fields.items()
+                       if field.initial},
+                    **account.offerup_form_labels.get("form", {}), **account.listing_defaults,
+                    **{name: draft.snapshot[name] for name in ("location", "location_zip") if draft.snapshot.get(name)},
+                })
+                if not form.is_valid():
+                    raise ProviderError("Save the OfferUp listing location and field labels in Listing Setup or prepare this draft in the viewer.")
+                prepared = workflow_offerup.prepare_offerup(request, draft, form.cleaned_data, open_post=True)
+            data = {"token": prepared.get("token") if prepared.get("viewer") == key else None}
+        else:
+            data = {"draft": draft.pk, "values": workflow_craigslist.approved_values(draft),
+                    "photo_count": len(selected["photos"])}
+        try:
+            result = viewer_request(key, "capturereview", data)
+        except ViewerError:
+            if channel != Channel.CRAIGSLIST or not prepare:
+                raise
+            if not data["values"]["zip_code"]:
+                raise ProviderError("Enter a Craigslist ZIP code in Review & confirm or Listing Setup.")
+            photos = file_payloads(item, selected["photos"], draft.snapshot["photo_manifest"])
+            viewer_request(key, "clstage", {**data, "subarea": draft.snapshot.get("subarea", ""),
+                           "category": draft.snapshot["category"], "photos": [
+                               {"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos
+                           ]})
+            result = viewer_request(key, "capturereview", data)
+        entry.update(review=result["review"], viewer=key)
+        request.session[SESSION_KEY] = selected
+    except (ValidationError, ProviderError, ViewerError) as error:
+        messages.error(request, error.messages[0] if isinstance(error, ValidationError) else str(error))
+    if request.POST.get("background") == "1":
+        return HttpResponse(status=204)
+    return redirect("listing_review", item_id=item.pk)
+
+
+@never_cache
+def image(request, item_id, channel):
+    item = get_object_or_404(Item, owner=request.user, pk=item_id)
+    try:
+        selected, _ = selection(request, item)
+        entry = next((row for row in selected["entries"] if row["channel"] == channel and row.get("review")), None)
+        if not entry:
+            raise Http404
+        _, key = browser_session(request, entry)
+        if key != entry.get("viewer"):
+            raise Http404
+        result = viewer_request(key, "reviewimage", {"review": entry["review"]})
+    except (ProviderError, ValidationError, ViewerError):
+        raise Http404 from None
+    return HttpResponse(b64decode(result["image"]), content_type="image/jpeg")
+
+
+def publish_craigslist(request, draft, entry, account, key):
+    item = draft.item
+    with transaction.atomic():
+        item = Item.objects.select_for_update().get(owner=request.user, pk=item.pk)
+        current_account, current_key = workflow_craigslist.active_seller(request, "publish", lock=True)
+        if (current_account.pk, current_key) != (account.pk, key):
+            raise ProviderError("The Craigslist seller session changed. Open its viewer and preview again.")
+        draft.refresh_from_db()
+        draft.item = item
+        workflow_craigslist.approved_values(draft)
+        if draft_digest(draft) != entry["digest"] or has_pending_post(item, Channel.CRAIGSLIST):
+            raise ProviderError("Check the approved draft and any pending Craigslist attempt before submitting.")
+        operation, _ = Operation.objects.update_or_create(key=f"{workflow_craigslist.POST_KEY_PREFIX}{draft.pk}", defaults={
+            "owner": request.user, "item": item, "browser_account": account, "kind": OperationKind.PUBLISH,
+            "revision": item.revision, "state": OperationState.PENDING, "next_at": None,
+            "lease_until": timezone.now() + timedelta(seconds=40),
+            "write_checkpoint": "craigslist_publish_requested", "message": "Verify the exact live listing in Craigslist.",
+        })
+    if Item.objects.filter(pk=item.pk, status__in=Item.FROZEN).exists():
+        Operation.objects.filter(pk=operation.pk).update(state=OperationState.CANCELED, lease_until=None,
+            write_checkpoint="", message="The item was frozen before the Craigslist post started.")
+        raise ProviderError("The item was frozen before the Craigslist post started.")
+    result = viewer_request(key, "clpublish", {"review": entry["review"]})
+    if result:
+        Operation.objects.filter(pk=operation.pk, state=OperationState.PENDING).update(payload=result)
+        if result.get("url"):
+            try:
+                workflow_craigslist.register_listing(request, draft, result["remote_id"], result["url"])
+            except (ProviderError, ViewerError, IntegrityError):
+                pass
+            else:
+                messages.success(request, "Craigslist publication verified and tracked.")
+                return
+    messages.info(request, "Craigslist submission started. Verify the live listing after any Craigslist confirmation prompts.")
+
+
+@require_POST
+@never_cache
+def publish(request, item_id):
+    item = get_object_or_404(Item, owner=request.user, pk=item_id)
+    try:
+        selected, drafts = selection(request, item)
+        api = connections_for(item.owner)
+        browser = []
+        for entry in selected["entries"]:
+            channel = entry["channel"]
+            if channel in DIRECT:
+                if channel not in api or api[channel].pk != entry["seller"]:
+                    raise ValidationError("A seller connection changed. Preview the selected marketplaces again.")
+                continue
+            account, key = browser_session(request, entry)
+            if not entry.get("review") or entry.get("viewer") != key:
+                raise ValidationError("Capture each browser marketplace preview before publishing.")
+            viewer_request(key, "checkreview", {"review": entry["review"]})
+            browser.append((entry, account, key))
+        with transaction.atomic():
+            item = Item.objects.select_for_update().get(owner=request.user, pk=item.pk)
+            selected, drafts = selection(request, item)
+            api_ids = [draft.pk for draft in drafts.values() if draft.channel in DIRECT]
+            if api_ids:
+                approve_publish(item, api_ids)
+                from .tasks import notify_worker
+                notify_worker()
+        request.session.pop(SESSION_KEY, None)
+        for entry, account, key in browser:
+            draft = drafts[entry["draft"]]
+            try:
+                if entry["channel"] == Channel.OFFERUP:
+                    workflow_offerup.submit_prepared_offerup(request, draft, review=entry["review"])
+                else:
+                    publish_craigslist(request, draft, entry, account, key)
+            except (ProviderError, ViewerError, IntegrityError) as error:
+                messages.error(request, f"{draft.get_channel_display()} needs review. {error}")
+        if api_ids:
+            messages.info(request, "API publication queued. Active marketplaces appear after verification.")
+    except (ValidationError, ProviderError, ViewerError, IntegrityError) as error:
+        messages.error(request, error.messages[0] if isinstance(error, ValidationError) else
+                       "A matching listing or attempt already exists." if isinstance(error, IntegrityError) else str(error))
+        if request.session.get(SESSION_KEY):
+            return redirect("listing_review", item_id=item.pk)
+    return redirect("dashboard")

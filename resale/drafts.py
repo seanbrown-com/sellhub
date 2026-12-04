@@ -1,5 +1,8 @@
+import json
 from copy import deepcopy
+from hashlib import sha256
 
+from deploy.offerup_page import normalize_location
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxLengthValidator
@@ -76,9 +79,13 @@ def preview(item, channel, defaults):
         "title": item.title[:TITLE_LENGTH[channel]], "body": master(item), "price": str(item.ask),
         "category": defaults.get("category", ""), "condition_code": "",
         "shipping": "Platform shipping" if channel in DIRECT else "Owner selects on marketplace",
-        **{key: defaults.get(key, "") for key in ("location", "fulfillment", "payment", "return_policy",
+        **{key: defaults.get(key, "") for key in ("location", "location_zip", "fulfillment", "payment", "return_policy",
                                                    "shipping_profile", "processing_profile")},
         **(craigslist_defaults(item) if channel == Channel.CRAIGSLIST else {}),
+        **({key: value for key, value in defaults.items() if key in {"local_market", "subarea", "zip_code"}}
+           if channel == Channel.CRAIGSLIST else {}),
+        **{key: value for key, value in item.marketplace_fields.get(channel, {}).items()
+           if key not in {"title", "body", "price"}},
     }
 
 
@@ -95,7 +102,7 @@ def make_drafts(item, connections):
 
 class DraftForm(forms.Form):
     title = forms.CharField()
-    body = forms.CharField(max_length=10000, widget=forms.Textarea(attrs={"rows": 4}))
+    body = forms.CharField(max_length=10000, label="Description", widget=forms.Textarea(attrs={"rows": 4}))
     price = usd()
     category = forms.CharField(max_length=120, required=False, label="Marketplace category or category ID")
 
@@ -135,18 +142,36 @@ class DraftForm(forms.Form):
             self.fields["category"].label = "Craigslist category label"
             self.fields["local_market"] = forms.CharField(max_length=120, label="Local Craigslist market or area")
             self.fields.update(deepcopy(CraigslistDetailsForm.base_fields))
-        if channel not in DIRECT:
+        if channel == Channel.OFFERUP:
+            del self.fields["category"]
+            self.fields["location"] = forms.CharField(max_length=100, required=False, label="Listing city and state",
+                                                        help_text="Uses the seller’s listing location when left blank.")
+            self.fields["location_zip"] = forms.RegexField(r"\A[0-9]{5}\Z", max_length=5, required=False,
+                                                           label="Listing ZIP code")
+        if channel not in {*DIRECT, Channel.CRAIGSLIST, Channel.OFFERUP}:
             self.fields["shipping"] = forms.ChoiceField(choices=[("Owner selects on marketplace", "Decide at posting"),
                 ("Shipping", "Shipping"), ("Local pickup", "Local pickup"), ("Shipping or local pickup", "Either")])
 
+    def clean_location(self):
+        value = self.cleaned_data["location"]
+        if self.channel != Channel.OFFERUP or not value:
+            return value
+        location = normalize_location(value)
+        if not location:
+            raise ValidationError("Enter a city and two-letter state abbreviation, such as Auburn, WA.")
+        return location
+
     def clean_aspects(self):
         values = self.cleaned_data["aspects"]
+        if values is None and not self.fields["aspects"].required:
+            return {}
         if (not isinstance(values, dict) or len(values) > 70
                 or any(not isinstance(v, list) or not v or len(v) > 30 or len(k) > 100
                        or any(not isinstance(s, str) or not s.strip() or len(s) > 200 for s in v)
                        for k, v in values.items())):
             raise ValidationError("Enter item specifics as names mapped to lists of approved text values.")
         return values
+
 
     def clean(self):
         values = super().clean()
@@ -162,3 +187,16 @@ class DraftForm(forms.Form):
         if period == "made_to_order" and kind not in {"made", "designed"}:
             self.add_error("when_made", "Made-to-order is available for eligible seller-made or designed items.")
         return values
+
+
+def draft_digest(draft):
+    return sha256(json.dumps(draft.snapshot, sort_keys=True).encode()).hexdigest()
+
+
+def item_marketplace_form(channel, item, data=None):
+    form = DraftForm(channel, data, prefix=f"facts-{channel}", initial=item.marketplace_fields.get(channel, {}))
+    for name in ("title", "body", "price"):
+        del form.fields[name]
+    for field in form.fields.values():
+        field.required = False
+    return form

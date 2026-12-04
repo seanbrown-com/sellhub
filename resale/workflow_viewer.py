@@ -67,8 +67,12 @@ def live_viewer_allowed(account):
     return offerup_viewer_allowed(account) or craigslist_viewer_allowed(account)
 
 
+def current_viewer(request, marketplace):
+    return request.session.get("marketplace_viewers", {}).get(marketplace) or request.session.get("browser_viewer", {})
+
+
 def viewer_id(request, account):
-    current = request.session.get("browser_viewer", {})
+    current = current_viewer(request, account.marketplace)
     if current.get("account") != account.pk:
         raise Http404
     return current["id"]
@@ -82,7 +86,8 @@ def viewer_request(key, action, data=None):
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
             timeout=httpx.Timeout(
                 {"inbox": 52, "prepare": 42, "publish": 34, "readback": 28, "status": 28,
-                 "sessionstatus": 4, "clstart": 50, "clfill": 30, "clphotos": 24, "clverify": 26, "clended": 26}.get(action, 16),
+                 "sessionstatus": 4, "clstart": 50, "clfill": 30, "clphotos": 24, "clverify": 26, "clended": 26,
+                 "clpublish": 26, "clstage": 51}.get(action, 16),
                 connect=3,
             ), trust_env=False,
         )
@@ -110,7 +115,7 @@ def interactive_viewer(request, pk):
     offerup = account.marketplace == Channel.OFFERUP
     craigslist = account.marketplace == Channel.CRAIGSLIST
     live = offerup or craigslist
-    current = request.session.get("browser_viewer", {})
+    current = current_viewer(request, account.marketplace)
     active = current.get("account") == account.pk and bool(current.get("id"))
     verified = viewer_session_status(current["id"]) if live and active else None
     return render(request, "resale/interactive_viewer.html", {
@@ -163,25 +168,60 @@ def open_viewer(request, pk):
     if account.offerup_profile and profile != account.offerup_profile:
         messages.error(request, "This browser account is linked to a different OfferUp profile.")
         return redirect("interactive_viewer", pk=pk)
-    old = request.session.pop("browser_viewer", {}).get("id")
-    if old:
-        try:
-            viewer_request(old, "close")
-        except ViewerError:
-            pass
-    key = uuid.uuid4().hex
     try:
-        if craigslist:
-            data = {"craigslist_identity": craigslist}
-        else:
-            data = {"profile": profile} if profile else {"cookie": demo_cookie(account)}
-        if saved:
-            data["storage"] = decrypt_session(account, saved)
-        viewer_request(key, "start", data)
-        request.session["browser_viewer"] = {"account": account.pk, "id": key, "profile": profile or craigslist}
+        start_viewer(request, account, profile=profile, craigslist=craigslist, saved=saved)
     except (ViewerError, ProviderError) as error:
         messages.error(request, str(error))
     return redirect("interactive_viewer", pk=pk)
+
+
+@sensitive_variables("data", "saved")
+def start_viewer(request, account, *, profile="", craigslist="", saved=None):
+    viewers = request.session.get("marketplace_viewers", {})
+    old = viewers.pop(account.marketplace, None)
+    legacy = request.session.get("browser_viewer", {})
+    if not old and not viewers:
+        old = legacy
+    if old and old.get("id"):
+        request.session["marketplace_viewers"] = viewers
+        if legacy == old:
+            request.session.pop("browser_viewer", None)
+        try:
+            viewer_request(old["id"], "close")
+        except ViewerError:
+            pass
+    key = uuid.uuid4().hex
+    if craigslist:
+        data = {"craigslist_identity": craigslist}
+    else:
+        data = {"profile": profile} if profile else {"cookie": demo_cookie(account)}
+    if saved:
+        data["storage"] = decrypt_session(account, saved)
+    viewer_request(key, "start", data)
+    current = {"account": account.pk, "id": key, "profile": profile or craigslist}
+    viewers[account.marketplace] = current
+    request.session["marketplace_viewers"] = viewers
+    request.session["browser_viewer"] = current
+    return key
+
+
+@sensitive_variables("result", "saved")
+def resume_saved_viewer(request, account):
+    saved = account.browser_session
+    identity = saved.remote_identity
+    craigslist = account.marketplace == Channel.CRAIGSLIST
+    if identity != (account.craigslist_identity if craigslist else account.offerup_profile):
+        raise ProviderError("Verify this seller in the interactive browser before preparing listings.")
+    current = current_viewer(request, account.marketplace)
+    key = current.get("id") if current.get("account") == account.pk and current.get("profile") == identity else None
+    status = viewer_session_status(key) if key else None
+    if status is True:
+        return
+    if status is None:
+        key = start_viewer(request, account, saved=saved, **{"craigslist" if craigslist else "profile": identity})
+    result = viewer_request(key, "verify")
+    if result.get("identity") != identity:
+        raise ProviderError("The saved seller session could not be verified. Open the interactive browser to sign in.")
 
 
 @never_cache
@@ -230,7 +270,7 @@ def save_viewer(request, pk):
     try:
         result = viewer_request(key, "verify")
         state = result["storage"]
-        profile = request.session["browser_viewer"].get("profile", "")
+        profile = current_viewer(request, account.marketplace).get("profile", "")
         if account.marketplace in {Channel.OFFERUP, Channel.CRAIGSLIST}:
             if not profile or result.get("identity") != profile:
                 raise ViewerError(f"The signed-in {account.get_marketplace_display()} seller did not match this account.")
@@ -254,13 +294,18 @@ def save_viewer(request, pk):
         messages.error(request, str(error))
         return redirect("interactive_viewer", pk=pk)
     if not profile:
-        close_viewer_session(request)
+        close_viewer_session(request, account)
     messages.success(request, "Seller browser session verified and saved.")
     return redirect("interactive_viewer", pk=pk) if profile else redirect("browser_accounts")
 
 
-def close_viewer_session(request):
-    key = request.session.pop("browser_viewer", {}).get("id")
+def close_viewer_session(request, account):
+    key = current_viewer(request, account.marketplace).get("id")
+    viewers = request.session.get("marketplace_viewers", {})
+    viewers.pop(account.marketplace, None)
+    request.session["marketplace_viewers"] = viewers
+    if request.session.get("browser_viewer", {}).get("id") == key:
+        request.session.pop("browser_viewer", None)
     if key:
         try:
             viewer_request(key, "close")
@@ -274,5 +319,7 @@ def close_viewer_session(request):
 def close_viewer(request, pk):
     account = viewer_account(request, pk)
     viewer_id(request, account)
-    close_viewer_session(request)
+    close_viewer_session(request, account)
+    if account.marketplace in {Channel.CRAIGSLIST, Channel.OFFERUP}:
+        return redirect("/connections/#browser-integrations")
     return redirect("browser_accounts")

@@ -101,7 +101,6 @@ class FactsForm(forms.Form):
     cost = forms.DecimalField(min_value=0, max_digits=12, decimal_places=2, required=False,
                               label="What you paid (USD)", help_text="Optional purchase cost for your records.")
     notes = forms.CharField(widget=forms.Textarea(attrs={"rows": 2}), required=False, max_length=2000)
-    confirmed = forms.BooleanField(label="I verified these facts and condition details")
 
     item_fields = ("sku", "title", "category", "condition", "condition_notes", "description", "cost", "notes")
     fact_fields = ("brand", "model", "part_number", "variant", "size", "color", "material", "barcode",

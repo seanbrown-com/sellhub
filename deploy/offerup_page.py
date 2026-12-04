@@ -344,6 +344,18 @@ async def prepare_listing(page, values, labels, photos, location, zip_code=""):
     return location
 
 
+async def open_posting_dialog(page, labels):
+    try:
+        await posting_form(page, labels)
+        return
+    except OfferUpPageError:
+        await check_page(page)
+    name = re.compile(r"^(?:\+\s*)?post(?: an item)?$", re.I)
+    control = page.get_by_role("button", name=name).or_(page.get_by_role("link", name=name)).filter(visible=True)
+    opener = await visible_control(control, "Post")
+    await opener.click(timeout=4_000)
+
+
 async def check_post_button(page, values, labels, photo_count, location):
     await check_upload_failure(page)
     form = await posting_form(page, labels)

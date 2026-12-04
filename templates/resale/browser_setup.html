@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}OfferUp browser setup · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'connections' %}#browser-integrations">← Browser-based integrations</a>
+<div class="page-title"><div><h1>OfferUp browser setup</h1><p class="muted">{{ account.label }}</p></div></div>
+<section class="panel flow">
+  <p>Sign in and verify the seller in the interactive browser. The saved session is available for listings and authorized inbox reads.</p>
+  <div class="inline">
+    <a href="{% url 'offerup_permission' account.pk %}">Permissions</a>
+    {% if viewer_ready %}<a href="{% url 'interactive_viewer' account.pk %}">Interactive Browser</a>{% endif %}
+    <a href="{% url 'browser_listing_setup' account.pk %}">Listing Setup</a>
+    <a href="{% url 'offerup_inbox' account.pk %}">Inbox Setup</a>
+  </div>
+</section>
+{% endblock %}

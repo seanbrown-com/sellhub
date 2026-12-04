@@ -231,6 +231,81 @@ async def add_photos(page, photos):
     ], timeout=4_000)
 
 
+async def continue_review_step(page, name):
+    control = page.get_by_role("button", name=label_pattern(name)).filter(visible=True)
+    await wait_for_posting_control(control, f"Use {name} in the Craigslist viewer to continue preparing this listing.")
+    if await control.count() != 1 or https_hostname(page.url) != POST_HOST or not await control.is_enabled():
+        raise CraigslistPageError(f"Use {name} in the Craigslist viewer to continue preparing this listing.")
+    action = await control.get_attribute("formaction") or await control.evaluate("button => button.form?.action")
+    if not action or https_hostname(urljoin(page.url, action)) != POST_HOST:
+        raise CraigslistPageError("Check the next posting step in the Craigslist viewer.")
+    element = await control.element_handle(timeout=2_000)
+    await control.click(timeout=4_000)
+    await element.wait_for_element_state("hidden", timeout=6_000)
+
+
+async def advance_to_review(page, values, photos):
+    await continue_review_step(page, "continue")
+    map_control = page.locator("#map, .leaflet-container, [aria-label='map' i]").filter(visible=True)
+    await wait_for_posting_control(map_control, "Review the Craigslist map in the seller browser.")
+    zip_code = values.get("zip_code", "")
+    postal = page.locator("input[name=postal], input[name=postal_code], input#postal_code")
+    if not zip_code or await postal.count() != 1 or await postal.input_value() != zip_code:
+        raise CraigslistPageError("Confirm the map location in the Craigslist viewer, then continue to the images page.")
+    # The same Continue caption can appear on consecutive documents. Check the map and upload landmarks separately.
+    await continue_review_step(page, "continue")
+    await add_photos(page, photos)
+    await page.wait_for_function(r"""count => Array.from(document.images).filter(image =>
+        image.complete && image.naturalWidth && /^https:\/\/images\.craigslist\.org\//.test(image.currentSrc)
+    ).length >= count""", arg=len(photos), timeout=9_000)
+    await continue_review_step(page, "done with images")
+
+
+async def review_publish_button(page, values, photo_count):
+    if https_hostname(page.url) != POST_HOST:
+        raise CraigslistPageError("Open the final Craigslist posting preview in the viewer.")
+    button = page.get_by_role("button", name=label_pattern("publish")).filter(visible=True)
+    title = page.locator("#titletextonly").filter(visible=True)
+    price = page.locator(".postingtitle .price").filter(visible=True)
+    body = page.locator("#postingbody").filter(visible=True)
+    if any(count != 1 for count in (await button.count(), await title.count(), await price.count(), await body.count())):
+        raise CraigslistPageError("Complete the map and photo steps, then open the final Craigslist posting preview.")
+    if not await button.is_enabled():
+        raise CraigslistPageError("Complete the requirements on Craigslist's final preview.")
+    action = await button.get_attribute("formaction") or await button.evaluate("button => button.form?.action")
+    if action and https_hostname(urljoin(page.url, action)) != POST_HOST:
+        raise CraigslistPageError("The Craigslist Publish control points outside its posting site.")
+    observed_price = (await price.inner_text()).strip().replace(",", "")
+    normalized_body = " ".join(values["description"].split())
+    if (" ".join((await title.inner_text()).split()) != " ".join(values["title"].split())
+            or not re.fullmatch(r"\$\d+(?:\.\d{1,2})?", observed_price)
+            or Decimal(observed_price[1:]) != Decimal(values["price"])
+            or normalized_body not in " ".join((await body.inner_text()).split())):
+        raise CraigslistPageError("The Craigslist preview has different listing details. Review the approved fields again.")
+    photos = await page.locator("#thumbs img, .gallery img, #iwi img, .slide img").evaluate_all(
+        "images => images.map(image => image.currentSrc || image.src).filter(Boolean)",
+    )
+    distinct = {re.sub(r"_\d+x\d+(?=\.[a-z]+$)", "", urlsplit(url).path) for url in photos
+                if https_hostname(url)}
+    if photo_count < 1 or len(distinct) != photo_count:
+        raise CraigslistPageError("Craigslist's final preview must show every approved photo before publishing.")
+    return button
+
+
+async def submit_review(page, values, photo_count):
+    button = await review_publish_button(page, values, photo_count)
+    await button.click(timeout=5_000)
+    result = craigslist_listing(page.url)
+    if result:
+        return {"remote_id": result[0], "url": result[1]}
+    links = await page.locator("a[href]").evaluate_all("links => links.map(link => link.href)")
+    matches = {target for link in links if (target := craigslist_listing(link))}
+    if len(matches) == 1:
+        remote_id, url = matches.pop()
+        return {"remote_id": remote_id, "url": url}
+    return {}
+
+
 async def verify_listing(dashboard_page, page, fingerprint, url, *, title=None, price=None):
     target = craigslist_listing(url)
     if not target:

@@ -44,6 +44,45 @@ if (ebayForm) {
   });
 }
 
+document.addEventListener("click", (event) => {
+  const opener = event.target.closest("[data-dialog-open]");
+  if (opener) document.getElementById(opener.dataset.dialogOpen)?.showModal();
+  if (event.target.closest("[data-dialog-close]")) event.target.closest("dialog")?.close();
+});
+
+const pageDialog = document.querySelector("[data-page-dialog]");
+if (pageDialog) {
+  const notices = pageDialog.querySelector("[data-review-notices]");
+  document.querySelectorAll("main > .notice[role=status]").forEach((notice) => notices.append(notice));
+  pageDialog.close();
+  pageDialog.showModal();
+  pageDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    location.assign(pageDialog.querySelector("[data-return-to-item]").href);
+  });
+  const preparationForms = Array.from(pageDialog.querySelectorAll("[data-prepare-listing]"));
+  if (preparationForms.length) {
+    const prepareListings = async () => {
+      const status = document.createElement("p");
+      status.setAttribute("role", "status");
+      notices.append(status);
+      try {
+        for (const form of preparationForms) {
+          status.textContent = "Preparing the marketplace previews…";
+          const body = new FormData(form);
+          body.set("background", "1");
+          const response = await fetch(form.action, { method: "POST", body });
+          if (response.status !== 204) throw new Error("Preview preparation was interrupted. Try preparing the listing again.");
+        }
+        location.replace(location.pathname);
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    };
+    prepareListings();
+  }
+}
+
 const openaiForm = document.querySelector("[data-openai-verify-url]");
 if (openaiForm) {
   const { api_key: key, model, verification, csrfmiddlewaretoken } = openaiForm.elements;

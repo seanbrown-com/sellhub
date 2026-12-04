@@ -89,11 +89,8 @@ def approve_publish(item, draft_ids):
             raise ValidationError("At least one photo is required.")
     manifests = {}
     for draft in drafts:
-        selected = draft.snapshot.get("selected_photo_ids", photo_ids)
         try:
-            if not isinstance(selected, list):
-                raise ProviderError("Select the photos again before approval.")
-            manifests[draft.pk] = approve_photos(item, selected)
+            manifests[draft.pk] = approve_photos(item, photo_ids)
         except ProviderError as error:
             raise ValidationError(str(error)) from None
     for draft in drafts:

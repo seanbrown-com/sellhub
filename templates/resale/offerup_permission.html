@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}{{ account.get_marketplace_display }} permissions · Sell Hub{% endblock %}
 {% block content %}
-<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<a class="back" href="{% url 'connections' %}#browser-integrations">← Browser-based integrations</a>
 <div class="page-title"><div><h1>{{ account.get_marketplace_display }} permissions</h1><p class="muted">{{ account.label }}</p></div></div>
 <div class="settings-grid">
   <section class="panel">

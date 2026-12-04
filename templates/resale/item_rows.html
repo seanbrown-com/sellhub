@@ -1,11 +1,24 @@
-<div class="inventory-list">
+<div class="inventory-list" {% if publishing %}hx-get="{{ request.get_full_path }}" hx-trigger="every 4s" hx-target="#item-results" hx-swap="innerHTML"{% endif %}>
 {% for item in page %}
   <article class="inventory-row">
     <a class="item-link" href="{% url 'detail' item.pk %}">
       {% with photo=item.photos.first %}{% if photo %}<img src="{% url 'photo' photo.id %}" alt="" width="64" height="64" loading="lazy">{% else %}<span class="thumb" aria-hidden="true">—</span>{% endif %}{% endwith %}
       <span><strong>{{ item }}</strong><small>{{ item.sku }} · {{ item.get_category_display }}{% if item.condition %} · {{ item.condition }}{% endif %}</small>{% if item.tags.all %}<small>{% for tag in item.tags.all %}{{ tag.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</small>{% endif %}</span>
     </a>
-    <div><span class="pill {{ item.status }}">{{ item.get_status_display }}</span>{% for listing in item.listings.all %}<small>{% if listing.url %}<a href="{{ listing.url }}" rel="noreferrer" target="_blank">{{ listing.get_channel_display }}</a>{% else %}{{ listing.get_channel_display }}{% endif %} · {{ listing.get_state_display }}</small>{% endfor %}</div>
+    <div class="inventory-marketplaces">
+      <span class="pill {{ item.status }}">{{ item.get_status_display }}</span>
+      {% if item.active_marketplaces %}<ul aria-label="Active marketplaces" class="marketplace-badges">
+        {% for listing in item.active_marketplaces %}<li class="pill active">
+          {% if listing.url %}<a href="{{ listing.url }}" rel="noreferrer" target="_blank">{{ listing.get_channel_display }}</a>{% else %}{{ listing.get_channel_display }}{% endif %}{% if listing.connection.environment == 'sandbox' %} · Sandbox{% endif %}{% if listing.verification_source == 'owner' %} · Owner reported{% endif %}
+        </li>{% endfor %}
+      </ul>{% endif %}
+      {% if item.publishing_marketplaces %}<ul aria-label="Publishing marketplaces" class="marketplace-badges">
+        {% for listing in item.publishing_marketplaces %}<li class="pill">{{ listing.get_channel_display }} · Publishing</li>{% endfor %}
+      </ul>{% endif %}
+      {% if item.previous_marketplaces %}<details><summary>Listing history</summary>
+        {% for listing in item.previous_marketplaces %}<small>{{ listing.get_channel_display }} · {{ listing.get_state_display }}{% if listing.connection.environment == 'sandbox' %} · Sandbox{% endif %}{% if listing.last_verified_at %} · {{ listing.last_verified_at|date:"M j, Y" }}{% endif %}</small>{% endfor %}
+      </details>{% endif %}
+    </div>
     <div class="amount">{% if item.ask %}${{ item.ask }}{% else %}—{% endif %}</div>
   </article>
 {% empty %}
@@ -14,8 +27,8 @@
 </div>
 {% if page.has_other_pages %}
 <nav aria-label="Inventory pages" class="inline">
-  {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}&amp;q={{ q|urlencode }}&amp;status={{ status|urlencode }}&amp;category={{ category|urlencode }}">Previous</a>{% endif %}
+  {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}&amp;q={{ q|urlencode }}&amp;status={{ status|urlencode }}&amp;category={{ category|urlencode }}&amp;marketplace={{ marketplace|urlencode }}">Previous</a>{% endif %}
   <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
-  {% if page.has_next %}<a href="?page={{ page.next_page_number }}&amp;q={{ q|urlencode }}&amp;status={{ status|urlencode }}&amp;category={{ category|urlencode }}">Next</a>{% endif %}
+  {% if page.has_next %}<a href="?page={{ page.next_page_number }}&amp;q={{ q|urlencode }}&amp;status={{ status|urlencode }}&amp;category={{ category|urlencode }}&amp;marketplace={{ marketplace|urlencode }}">Next</a>{% endif %}
 </nav>
 {% endif %}

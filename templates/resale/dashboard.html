@@ -18,6 +18,7 @@
     <label>Search <input type="search" name="q" value="{{ q }}" placeholder="Title, SKU or tag"></label>
     <label>Status <select name="status"><option value="">All statuses</option>{% for value, label in statuses %}<option value="{{ value }}" {% if status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
     <label>Category <select name="category"><option value="">All categories</option>{% for value, label in categories %}<option value="{{ value }}" {% if category == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <label>Marketplace <select name="marketplace"><option value="">All marketplaces</option>{% for value, label in marketplace_choices %}<option value="{{ value }}" {% if marketplace == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
     <button>Filter</button>
   </form>
   <div id="item-results" aria-live="polite">{% include 'resale/item_rows.html' %}</div>

@@ -8,7 +8,14 @@
   <p>{{ draft.snapshot.local_market }} · {{ draft.snapshot.category }}</p>
   {% if account %}
   <p><a href="{% url 'interactive_viewer' account.pk %}" target="_blank" rel="noopener">Open Craigslist browser</a> · {{ account.label }}</p>
-  {% if not item.frozen %}
+  {% if post_pending %}<p class="notice">A Craigslist submission is pending verification. Check your seller dashboard for the exact listing.</p>{% endif %}
+  {% if not item.frozen and not post_pending %}
+  {% if in_listing_review %}
+  <form method="post" action="{% url 'craigslist_prepare' draft.pk %}" class="inline">
+    {% csrf_token %}<button name="action" value="start">Prepare in the Craigslist browser</button>
+    <button name="action" value="fill">Fill approved fields on the open form</button>
+  </form>
+  {% else %}
   <details{% if not draft.snapshot.zip_code or missing_details or details_form.errors %} open{% endif %}>
     <summary>Craigslist posting details</summary>
     {% if missing_details %}<p class="notice">Review these fields for your Craigslist listing when applicable. {{ missing_details|join:", " }}</p>{% endif %}
@@ -21,6 +28,7 @@
       </div>
     </form>
   </details>
+  {% endif %}
   <p>Check the map location in Craigslist and continue to the images page.</p>
   <form method="post" action="{% url 'craigslist_prepare' draft.pk %}" class="flow">
     {% csrf_token %}
@@ -30,16 +38,24 @@
     </select></label>
     <div><button name="action" value="photos">Add approved photos</button></div>
   </form>
-  <p>Review the photos, location, and preview. Publish in Craigslist and complete any verification it requests.</p>
+  <p>Review the photos and location in Craigslist. Once its final preview is open, use Capture preview in Sell Hub.</p>
   {% endif %}
+  {% if not in_listing_review or post_pending %}
   <form method="post" action="{% url 'craigslist_register' draft.pk %}" class="flow">
     {% csrf_token %}
     <p>After publication, paste the live listing URL from your Craigslist seller dashboard.</p>
     {{ url_form.as_p }}
     <div><button class="primary">Verify published listing</button></div>
   </form>
+  {% if can_clear_post %}
+  <form method="post" action="{% url 'craigslist_register' draft.pk %}" class="flow">
+    {% csrf_token %}<label class="check"><input type="checkbox" name="checked" value="1" required> I checked my Craigslist postings and this listing is absent.</label>
+    <div><button name="action" value="clear">Clear attempt</button></div>
+  </form>
+  {% endif %}
+  {% endif %}
   {% else %}
-  <p><a href="{% url 'browser_accounts' %}">Open Browser accounts</a> to connect a Craigslist seller and verify the session.</p>
+  <p><a href="{% url 'connections' %}#browser-integrations">Open Browser-based integrations</a> to connect a Craigslist seller and verify the session.</p>
   {% endif %}
 </section>
 {% endblock %}

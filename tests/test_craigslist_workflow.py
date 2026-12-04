@@ -1,5 +1,6 @@
 import asyncio
 import os
+from base64 import b64decode
 from urllib.parse import parse_qs
 
 import pytest
@@ -9,7 +10,8 @@ from deploy.browser_egress import Relay
 from deploy.craigslist_page import CraigslistPageError, seller_fingerprint
 from deploy.viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing
 from resale.drafts import craigslist_details
-from resale.models import BrowserWorkflowAccount, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
+from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
+from resale.workflow_sessions import save_session
 from resale.workflow_viewer import ViewerError
 from tests.test_workflow import priced, reviewed
 
@@ -48,7 +50,7 @@ def test_craigslist_details_default_to_verified_facts_and_preserve_overrides():
 
 def test_craigslist_viewer_commands_against_local_browser_fixture():
     api = pytest.importorskip("playwright.async_api")
-    from deploy.browser_viewer import Viewer
+    from deploy.browser_viewer import Viewer, ViewerError as PrivateViewerError
 
     async def exercise():
         async with api.async_playwright() as playwright:
@@ -60,17 +62,26 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
             linked_url = PUBLIC
             details_page = "https://post.craigslist.org/example/details"
             photos_page = "https://post.craigslist.org/example/images"
+            preview_page = "https://post.craigslist.org/example/preview"
+            done_page = "https://post.craigslist.org/example/done"
             form = '<input id="PostingTitle"><textarea id="PostingBody"></textarea><input id="price">'
             image_form = '<input type="file" multiple hidden>'
             active = '<h1 class="postingtitle"><span id="titletextonly">Approved item</span> <span class="price">$150</span></h1>'
+            preview = (active + '<div id="postingbody">Approved description</div>'
+                       '<div id="thumbs"><img src="https://images.craigslist.org/one_200x200.jpg"></div>'
+                       '<form action="/example/done" method="post"><button>publish</button></form>')
             status, listing = 200, active
+            publishes = []
 
             async def fixture(route):
                 url = route.request.url
                 if url == CRAIGSLIST_ACCOUNT:
                     body = f'<header>{seller}<a href="/logout">log out</a></header><a href="{linked_url}">Approved item</a>'
+                elif url == done_page:
+                    publishes.append(route.request.method)
+                    body = f'<a href="{PUBLIC}">Approved item</a>'
                 else:
-                    body = {details_page: form, photos_page: image_form, PUBLIC: listing}.get(url, "")
+                    body = {details_page: form, photos_page: image_form, PUBLIC: listing, preview_page: preview}.get(url, "")
                 await route.fulfill(status=status if url == PUBLIC else 200, content_type="text/html", body=body)
 
             await context.route("**/*", fixture)
@@ -106,6 +117,20 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
             status, listing = 410, "<h1>This posting has been deleted by its author.</h1>"
             assert await viewer.command("clended", {"url": PUBLIC}) == {"state": "ended", "remote_id": REMOTE, "url": PUBLIC}
             assert page.url == photos_page
+            await page.goto(preview_page)
+            viewer.craigslist_preparation = ((42, "Tacoma / Pierce", "Electronics", page), details_page)
+            capture = {"draft": 42, "values": values, "photo_count": 1}
+            review = await viewer.command("capturereview", capture)
+            screenshot = await viewer.command("reviewimage", review)
+            assert b64decode(screenshot["image"]).startswith(b"\xff\xd8")
+            assert not publishes
+            await page.locator("#postingbody").evaluate("(body) => body.style.color = 'red'")
+            with pytest.raises(PrivateViewerError, match="marketplace preview changed"):
+                await viewer.command("clpublish", review)
+            assert not publishes
+            review = await viewer.command("capturereview", capture)
+            assert await viewer.command("clpublish", review) == {"remote_id": REMOTE, "url": PUBLIC}
+            assert publishes == ["POST"]
             await browser.close()
 
     asyncio.run(exercise())
@@ -253,7 +278,7 @@ def test_craigslist_keeps_publication_and_removal_unverified_when_readback_fails
     assert draft.approved_at
     page = owner_client.get(reverse("craigslist_draft", args=[draft.pk]))
     assert b"Fill approved fields" in page.content
-    assert b"Prepare in the Craigslist browser" in owner_client.get(reverse("detail", args=[priced.pk])).content
+    assert b"Select Craigslist" in owner_client.get(reverse("detail", args=[priced.pk])).content
     prepare = reverse("craigslist_prepare", args=[draft.pk])
     owner_client.post(prepare, {"action": "start"})
     assert not any(action == "clstart" for action, _ in calls)
@@ -298,3 +323,60 @@ def test_craigslist_keeps_publication_and_removal_unverified_when_readback_fails
     assert listing.operations.get(kind=OperationKind.END).state == OperationState.VERIFIED
     priced.refresh_from_db()
     assert priced.status == ItemStatus.SOLD_CLOSED
+
+
+@pytest.mark.django_db
+def test_selected_craigslist_requires_its_screenshot_and_verified_readback(owner, owner_client, priced, settings, monkeypatch):
+    settings.SECRET_KEY = "private-craigslist-review-fixture-key-for-encrypted-sessions"
+    owner_client.force_login(owner)
+    settings.BROWSER_VIEWER_URL = "http://private-viewer.invalid"
+    settings.BROWSER_VIEWER_KEY = "private-viewer-key-for-fixture-only"
+    settings.CRAIGSLIST_VIEWER_ENABLED = True
+    account = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="craigslist", label="Seller",
+        craigslist_identity=IDENTITY, listing_defaults={"category": "Electronics", "local_market": "Seattle",
+                                                        "subarea": "Tacoma / Pierce", "zip_code": "98391"})
+    BrowserPermissionAttestation.objects.create(account=account, action="publish", granted=True, recorded_by=owner)
+    save_session(account, {"cookies": [], "origins": []}, remote_identity=IDENTITY)
+    session = owner_client.session
+    session["marketplace_viewers"] = {"craigslist": {"account": account.pk, "id": "fixture-viewer", "profile": IDENTITY}}
+    session.save()
+    calls = []
+    stale = False
+
+    def viewer(key, action, data=None):
+        assert key == "fixture-viewer"
+        calls.append(action)
+        if action == "checkreview" and stale:
+            raise ViewerError("The marketplace preview changed.")
+        return {
+            "capturereview": {"review": "fixture-review"},
+            "reviewimage": {"image": "/9j/"},
+            "clpublish": {"remote_id": REMOTE, "url": PUBLIC},
+            "clverify": {"remote_id": REMOTE, "url": PUBLIC, "state": "active"},
+        }.get(action, {})
+
+    monkeypatch.setattr("resale.listing_review.viewer_request", viewer)
+    monkeypatch.setattr("resale.workflow_craigslist.viewer_request", viewer)
+    item_arg = [priced.pk]
+    assert owner_client.post(reverse("preview_selected", args=item_arg), {"marketplace": "craigslist"}).url.endswith("?prepare=1")
+    draft = ListingDraft.objects.get(item=priced, channel="craigslist")
+    assert draft.snapshot["photo_ids"] == list(priced.photos.values_list("pk", flat=True))
+    assert draft.snapshot["manufacturer"] == "Zildjian"
+    publish = reverse("publish_review", args=item_arg)
+    owner_client.post(publish)
+    assert not calls and not Listing.objects.exists()
+    channel_args = [priced.pk, "craigslist"]
+    owner_client.post(reverse("capture_listing_review", args=channel_args))
+    image = owner_client.get(reverse("listing_review_image", args=channel_args))
+    assert image.content == b"\xff\xd8\xff" and "no-store" in image["Cache-Control"]
+    stale = True
+    owner_client.post(publish)
+    assert "clpublish" not in calls and not Listing.objects.exists()
+    stale = False
+    assert owner_client.post(publish).url == reverse("dashboard")
+    listing = Listing.objects.get()
+    assert listing.remote_id == REMOTE and listing.state == ListingState.ACTIVE
+    assert listing.operations.get().state == OperationState.VERIFIED
+    assert b'aria-label="Active marketplaces"' in owner_client.get(reverse("dashboard")).content
+    owner_client.post(publish)
+    assert calls.count("clpublish") == 1

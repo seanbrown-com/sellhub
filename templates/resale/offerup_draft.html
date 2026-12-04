@@ -14,7 +14,9 @@
     {% csrf_token %}{{ form.as_p }}
     <div><button>Fill approved fields and add photos</button></div>
   </form>
-  {% if can_post %}
+  {% if in_listing_review %}
+  <p>Return to the selected listing review to capture the prepared OfferUp form and publish it.</p>
+  {% elif can_post %}
   <form method="post" action="{% url 'post_offerup_draft' draft.pk %}" class="flow">
     {% csrf_token %}
     <label><input type="checkbox" name="confirm_post" value="yes" required> I reviewed the listing in OfferUp, including its location in {{ prepared_location }}.</label>
@@ -22,7 +24,7 @@
   </form>
   {% endif %}
   {% endif %}
-  {% if prepared or post_pending %}
+  {% if post_pending or prepared and not in_listing_review %}
   <h2>Verify the posted listing</h2>
   <p>Once the listing is posted, use the seller link text and price label shown on its OfferUp page to verify it.</p>
   <form method="post" action="{% url 'verify_offerup_draft' draft.pk %}" class="flow">
@@ -49,7 +51,7 @@
   {% endfor %}
   {% else %}
   <p>Set up an OfferUp seller with permission to prepare listings before opening the viewer.</p>
-  <p><a class="button" href="{% url 'browser_accounts' %}">Manage browser accounts</a></p>
+  <p><a class="button" href="{% url 'connections' %}#browser-integrations">Manage browser integrations</a></p>
   {% endif %}
   {% endif %}
 </section>

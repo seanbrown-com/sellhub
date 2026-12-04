@@ -1,0 +1,9 @@
+{% for row, form, can_read_inventory in connections %}{% if row.channel == channel %}
+<details class="listing"><summary>{{ row.account }} · {{ row.environment|capfirst }} · {% if row.enabled %}Connected{% else %}Disconnected{% endif %}</summary>
+  {% if row.enabled %}
+    {% if can_read_inventory %}<form method="post" action="{% url 'refresh_owned_inventory' row.pk %}">{% csrf_token %}<button>Read seller inventory</button></form>{% endif %}
+    <form method="post" action="{% url 'connection_action' row.pk %}" class="fields">{% csrf_token %}{{ form.as_p }}<div><button name="action" value="defaults">Save defaults</button></div></form>
+    <form method="post" action="{% url 'connection_action' row.pk %}">{% csrf_token %}<button name="action" value="disconnect">Disconnect</button></form>
+  {% endif %}
+</details>
+{% endif %}{% endfor %}

@@ -13,7 +13,7 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Prefetch, Q, Sum
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -23,9 +23,10 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_POST
 
-from . import credentials, marketplace_config, openai_config
+from . import credentials, listing_review, marketplace_config, openai_config
+from .browser_settings import BROWSER_CHANNELS, browser_integrations
 from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
-from .drafts import DraftForm, eligibility, make_drafts, master
+from .drafts import DraftForm, eligibility, item_marketplace_form, make_drafts
 from .forms import (
     AssistedForm, ComparableForm, EbaySettingsForm, FactsForm, MarketplaceEnvironmentForm, MarketplaceOAuthForm,
     OpenAIConfigForm, OpenAIKeyForm, PhotoMetaForm, PriceForm, SaleForm,
@@ -46,8 +47,14 @@ from .providers.base import ProviderError
 from .providers.facebook import available_for as facebook_opentabs_available
 from .recognition import review_suggestions
 from .tasks import notify_worker
+from .workflow_craigslist import pending_post as pending_craigslist_post
 from .workflow_offerup import pending_post
 from .workflow_viewer import craigslist_browser_enabled, offerup_browser_enabled
+
+
+def item_channel_forms(item, data=None):
+    return [(channel, item_marketplace_form(channel, item, data))
+            for channel in Channel if channel in DIRECT or channel in BROWSER_CHANNELS]
 
 
 class OwnerLogin(LoginView):
@@ -124,7 +131,7 @@ def dashboard(request):
         "cost": all_items.aggregate(value=Sum("cost"))["value"],
         "revenue": all_items.filter(status=ItemStatus.ACTIVE).aggregate(value=Sum("ask"))["value"],
     }
-    items = all_items.prefetch_related("photos", "tags", "listings")
+    items = all_items.prefetch_related("photos", "tags", Prefetch("listings", queryset=Listing.objects.select_related("connection")))
     q = request.GET.get("q", "").strip()[:120]
     status, category = request.GET.get("status", ""), request.GET.get("category", "")
     if q:
@@ -133,7 +140,21 @@ def dashboard(request):
         items = items.filter(status=status)
     if category in ItemKind.values:
         items = items.filter(category=category)
-    context = {"stats": stats, "page": Paginator(items, 30).get_page(request.GET.get("page")), "q": q,
+    marketplace = request.GET.get("marketplace", "")
+    if marketplace in Channel.values:
+        items = items.filter(listings__channel=marketplace).distinct()
+    page = Paginator(items, 30).get_page(request.GET.get("page"))
+    publishing = False
+    for item in page:
+        listing_rows = list(item.listings.all())
+        item.publishing_marketplaces = [listing for listing in listing_rows if listing.state == ListingState.PUBLISHING]
+        publishing = publishing or bool(item.publishing_marketplaces)
+        item.active_marketplaces = [listing for listing in listing_rows if listing.state == ListingState.ACTIVE
+                                    and listing.verification_source in {"marketplace", "owner"} and listing.remote_id]
+        item.previous_marketplaces = [listing for listing in listing_rows if listing.state in {ListingState.ENDED, ListingState.SOLD}
+                                      and listing.verification_source in {"marketplace", "owner"} and listing.remote_id]
+    context = {"stats": stats, "page": page, "q": q, "marketplace": marketplace, "marketplace_choices": Channel.choices,
+               "publishing": publishing,
                "status": status, "category": category, "statuses": ItemStatus.choices, "categories": ItemKind.choices}
     template = "resale/item_rows.html" if request.headers.get("HX-Request") else "resale/dashboard.html"
     return render(request, template, context)
@@ -187,51 +208,30 @@ def detail(request, item_id):
     if item.approved_at and not analysis:
         approved = item.approved_revisions.filter(revision=item.revision).select_related("analysis").first()
         analysis = approved.analysis if approved else None
-    connections = {row.channel: row for row in Connection.objects.filter(owner=request.user, enabled=True)
-                   if row.encrypted_credentials and row.environment == publish_environment(row.channel, item.owner_id)
-                   and marketplace_config.has_matching_application(row)}
-    cards, available = [], []
-    drafts = {}
-    for draft in item.drafts.filter(revision=item.revision).order_by("pk"):
-        drafts[draft.channel] = draft
-    photos = list(item.photos.all())
-    for value, label in Channel.choices:
-        draft = drafts.get(value)
-        allowed = eligibility(item, value)
-        status = "Assisted"
-        if not allowed or (value == Channel.ETSY and (not draft or not draft.snapshot.get("reviewed"))):
-            status = "Not eligible" if not allowed else "Eligibility review required"
-        elif value in DIRECT:
-            status = "Direct publish" if value in connections else "Not connected"
-        card = {"key": value, "label": label, "status": status, "draft": draft, "env": connections.get(value)}
-        if draft:
-            ids = draft.snapshot.get("photo_ids", draft.snapshot.get("selected_photo_ids", [photo.pk for photo in photos]))
-            by_id = {photo.pk: photo for photo in photos}
-            card["selected_photos"] = [by_id[pk] for pk in ids if pk in by_id]
-            card["available_photos"] = photos
-            card["omitted_count"] = len(photos) - len(card["selected_photos"])
-            card["cover_id"] = ids[0] if ids else None
-        if draft and draft.approved_at:
-            card["approved"] = draft.snapshot
-        if draft and not draft.approved_at:
-            card["form"] = DraftForm(value, initial=draft.snapshot, prefix=value)
-            card["can_select"] = draft.snapshot.get("reviewed") and status in {"Assisted", "Direct publish"}
-        if value in ASSISTED:
-            card["open_url"] = ASSISTED[value][0]
-            available.append((value, label))
-        cards.append(card)
+    connections = listing_review.connections_for(request.user)
+    drafts = {draft.channel: draft for draft in item.drafts.filter(revision=item.revision).order_by("pk")}
     assisted = AssistedForm(initial={"price": item.ask})
-    assisted.fields["channel"].choices = available
+    assisted.fields["channel"].choices = [(channel, Channel(channel).label) for channel in ASSISTED]
     ai_config = openai_config.configuration_for(request.user)
     proposal = analysis.proposal if analysis else None
     offerup_draft = drafts.get(Channel.OFFERUP)
+    craigslist_draft = drafts.get(Channel.CRAIGSLIST)
+    facts_form = FactsForm(initial=review_values(item, proposal))
+    facts_editing = not item.frozen and (not item.approved_at or request.GET.get("edit") == "details")
+    channel_forms = item_channel_forms(item)
+    if not facts_editing:
+        for form in (facts_form, *(form for _, form in channel_forms)):
+            for field in form.fields.values():
+                field.disabled = True
     return render(request, "resale/detail.html", {
-        "analysis": analysis, "facts_form": FactsForm(initial=review_values(item, proposal)),
+        "analysis": analysis, "facts_form": facts_form, "facts_editing": facts_editing, "channel_forms": channel_forms,
         "unknown_labels": review_suggestions(proposal)["unknown_labels"] if proposal else [],
         "photo_form": PhotoMetaForm(), "sale_form": SaleForm(), "assisted_form": assisted,
-        "cards": cards, "master": master(item) if item.approved_at else "",
+        "listing_rows": list(listing_review.rows_for(request, item, connections))
+        if item.approved_at and item.ask and not item.frozen else [],
         "offerup_browser_enabled": offerup_browser_enabled(),
         "offerup_pending_draft": offerup_draft if offerup_draft and pending_post(offerup_draft) else None,
+        "craigslist_pending_draft": craigslist_draft if craigslist_draft and pending_craigslist_post(craigslist_draft) else None,
         "ai_enabled": openai_config.has_api_key(ai_config) and ai_config.daily_limit > 0,
         **pricing_context(item, analysis),
         **progress_context(item),
@@ -325,14 +325,26 @@ def confirm_details(request, item):
     previous_snapshot = item.price_snapshots.filter(revision=previous_revision).first() if not item.approved_at else None
     previous = {key: getattr(item, key) for key in FactsForm.item_fields}
     facts = {key: data[key] for key in FactsForm.fact_fields if data[key]}
+    marketplace_fields = item.marketplace_fields
+    if request.POST.get("marketplace_fields") == "1":
+        marketplace_fields = {channel: {key: value for key, value in form_values(form).items() if value}
+                              for channel, form in item_channel_forms(item, request.POST)}
+        marketplace_fields = {channel: values for channel, values in marketplace_fields.items() if values}
     for key in FactsForm.item_fields:
         setattr(item, key, data[key])
-    changed = not item.approved_at or item.facts != facts or any(previous[key] != data[key]
+    facts_changed = not item.approved_at or item.facts != facts or any(previous[key] != data[key]
         for key in ("title", "category", "condition", "condition_notes", "description", "sku"))
+    changed = facts_changed or item.marketplace_fields != marketplace_fields
+    prior_prices = (item.ask, item.floor)
     item.facts = facts
+    item.marketplace_fields = marketplace_fields
     item.approved_at = timezone.now()
     if changed:
         invalidate(item)
+        if not facts_changed:
+            item.ask, item.floor = prior_prices
+            item.price_snapshots.filter(revision=previous_revision).update(revision=item.revision)
+            item.operations.filter(kind=OperationKind.RESEARCH, revision=previous_revision).update(revision=item.revision)
     else:
         item.version += 1
     item.save()
@@ -341,9 +353,12 @@ def confirm_details(request, item):
         ItemRevision.objects.create(item=item, revision=item.revision, analysis=analysis, owner_facts={
             "title": item.title, "category": item.get_category_display(), "condition": item.condition,
             "condition_notes": item.condition_notes, "description": item.description, "attributes": item.facts,
+            "marketplace_fields": item.marketplace_fields,
             "photo_ids": list(item.photos.values_list("pk", flat=True)),
         })
-        if analysis:
+        if not facts_changed:
+            refresh_item(item)
+        elif analysis:
             profile = profile_for({**data, **facts})
             carried = item.operations.filter(kind=OperationKind.RESEARCH, revision=previous_revision,
                                              state__in=IN_PROGRESS, payload__profile=profile).update(revision=item.revision)
@@ -489,6 +504,16 @@ def publish_selected(request, item):
 
 
 @item_action
+def edit_listing_preview(request, item, channel):
+    return listing_review.edit_preview(request, item, channel)
+
+
+@item_action
+def preview_selected(request, item):
+    return listing_review.begin(request, item)
+
+
+@item_action
 def assisted(request, item):
     data = form_values(AssistedForm(request.POST))
     register_assisted(item, data["channel"], data["url"], data["price"])
@@ -507,6 +532,8 @@ def sold(request, item):
 def relist(request, item):
     if item.status != ItemStatus.SOLD_CLOSED or request.POST.get("approve") != "yes":
         raise ValidationError("Close or confirm all endings before approving a canceled-sale relist.")
+    if any(listing_review.has_pending_post(item, channel) for channel in BROWSER_CHANNELS):
+        raise ValidationError("Resolve pending marketplace posts before starting a new listing cycle.")
     item.sales.filter(canceled_at__isnull=True).update(canceled_at=timezone.now())
     item.status = ItemStatus.REVIEW
     invalidate(item, review=True)
@@ -725,6 +752,8 @@ def connections(request):
     ebay_app = ebay_keysets[ebay_env]
     return render(request, "resale/connections.html", {
         "connections": [(row, DefaultsForm(row.channel, initial=row.defaults), owned_inventory_available(row)) for row in rows],
+        "browser_integrations": browser_integrations(request.user),
+        "pending_integrations": [channel for channel in Channel if channel not in DIRECT and channel not in BROWSER_CHANNELS],
         "ebay_app": ebay_app, "ebay_env": ebay_env, "ebay_keysets": ebay_keysets,
         "ebay_callback": credentials.oauth_callback_url(Channel.EBAY),
         "ebay_form": EbaySettingsForm(initial={

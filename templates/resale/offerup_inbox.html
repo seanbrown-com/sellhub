@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}OfferUp inbox · Sell Hub{% endblock %}
 {% block content %}
-<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<a class="back" href="{% url 'connections' %}#browser-integrations">← Browser-based integrations</a>
 <div class="page-title"><div><h1>OfferUp inbox</h1><p class="muted">{{ account.label }}</p></div></div>
 <section class="panel flow">
   <p><a href="{% url 'offerup_permission' account.pk %}">Review read permission</a> · <a href="{% url 'interactive_viewer' account.pk %}">Connect seller session</a> · <a href="{% url 'inbox' %}">Open Sell Hub inbox</a></p>

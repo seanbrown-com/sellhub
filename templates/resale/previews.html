@@ -1,67 +1,30 @@
-<section class="panel" id="previews">
-  <h2>Listing previews</h2>
-  {% if master %}<details><summary>Master description</summary><p class="preserve">{{ master }}</p><a href="#facts">Edit approved details</a></details>{% endif %}
-  {% if not item.frozen and item.ask %}
-  <form method="post" action="{% url 'generate' item.pk %}">{% csrf_token %}<button>Prepare marketplace previews</button></form>
-  {% endif %}
-  {% if not item.frozen %}<form id="publish-form" action="{% url 'publish' item.pk %}" method="post">{% csrf_token %}</form>{% endif %}
-  <div class="market-grid">
-    {% for card in cards %}
-      <article class="market">
-        <div class="section-head"><h3>{{ card.label }}</h3><span class="pill">{{ card.status }}</span></div>
-        {% if card.env %}<small class="muted">{{ card.env.environment|capfirst }} · {{ card.env.account }}</small>{% endif %}
-        {% if card.selected_photos %}<p>{{ card.selected_photos|length }} photos selected · {{ card.omitted_count }} omitted</p>
-        <ol>{% for photo in card.selected_photos %}<li><a href="{% url 'photo' photo.pk %}">{{ photo.get_purpose_display }}</a>{% if forloop.first %} · Cover{% endif %}</li>{% endfor %}</ol>{% endif %}
-        {% if card.approved %}
-          <p><strong>{{ card.approved.title }}</strong> · USD {{ card.approved.price }}</p>
-          <p class="preserve" id="copy-{{ card.key }}">{{ card.approved.body }}</p>
-          {% if card.open_url and not item.frozen %}
-          <div class="inline"><button type="button" data-copy="copy-{{ card.key }}">Copy description</button><a class="button" href="{{ card.open_url }}" target="_blank" rel="noreferrer">Open {{ card.label }}</a><a class="button" href="{% url 'assets' item.pk card.draft.id %}">Download copy and photos</a></div>
-          {% if card.key == 'offerup' %}
-            {% if card.draft.listing %}
-            <p><a href="#listing-progress">View tracked OfferUp listing</a></p>
-            {% elif offerup_browser_enabled %}
-            <p><a class="button" href="{% url 'offerup_draft' card.draft.id %}">Prepare in the OfferUp browser</a></p>
-            {% endif %}
-          {% endif %}
-          {% if card.key == 'craigslist' and craigslist_browser_enabled %}
-            {% if card.draft.listing %}<p><a href="#listing-progress">View tracked Craigslist listing</a></p>
-            {% else %}<form method="post" action="{% url 'craigslist_prepare' card.draft.id %}">
-              {% csrf_token %}<button name="action" value="start">Prepare in the Craigslist browser</button>
-            </form>{% endif %}
-          {% endif %}
-          {% if card.key == 'facebook' and facebook_opentabs_configured %}
-            {% if card.draft.listing %}<p><a href="#listing-progress">View tracked Facebook listing</a></p>
-            {% else %}<p><a class="button" href="{% url 'facebook_draft' card.draft.pk %}">Review OpenTabs publication</a></p>{% endif %}
-          {% endif %}
-          {% endif %}
-        {% elif card.form and not item.frozen %}
-          <details>
-            <summary>{% if card.can_select %}Review saved preview{% else %}Edit preview{% endif %}</summary>
-            <form method="post" action="{% url 'edit_draft' item.pk card.draft.id %}" class="flow">{% csrf_token %}{{ card.form.as_p }}
-              <fieldset class="flow">
-                <legend>Marketplace photos</legend>
-                <input type="hidden" name="photo_controls" value="yes">
-                {% for photo in card.available_photos %}
-                <label class="check"><input type="checkbox" name="photo_id" value="{{ photo.pk }}"{% if photo in card.selected_photos %} checked{% endif %}> Photo {{ forloop.counter }} · {{ photo.get_purpose_display }}</label>
-                {% endfor %}
-                <label>Cover photo <select name="cover_id" required>
-                {% for photo in card.available_photos %}<option value="{{ photo.pk }}"{% if photo.pk == card.cover_id %} selected{% endif %}>Photo {{ forloop.counter }} · {{ photo.get_purpose_display }}</option>{% endfor %}
-                </select></label>
-              </fieldset>
-              <p class="muted">Fees are not estimated. Verify the amount with the marketplace.</p>
-              <div><button>Save reviewed preview</button></div>
-            </form>
-          </details>
-          {% if card.can_select %}<label class="check"><input form="publish-form" type="checkbox" name="draft" value="{{ card.draft.id }}"> Select {{ card.label }}</label>{% endif %}
-        {% endif %}
-      </article>
-    {% endfor %}
+<section class="panel flow" id="previews">
+  <div class="section-head"><h2>Publish listings</h2><a href="{% url 'connections' %}#api-integrations">Manage integrations</a></div>
+  {% if listing_rows %}
+  <form id="preview-selection" method="post" action="{% url 'preview_selected' item.pk %}">{% csrf_token %}</form>
+  {% for row in listing_rows %}
+  <div class="marketplace-row">
+    <label class="check"><input type="checkbox" name="marketplace" form="preview-selection" value="{{ row.channel }}"
+      aria-label="Select {{ row.channel.label }}" {% if not row.allowed %}disabled{% endif %}> {{ row.channel.label }}</label>
+    <small>{{ row.account }}{% if row.environment %} · {{ row.environment|capfirst }}{% endif %}{% if row.current %} · {{ row.current.get_state_display }}{% endif %}</small>
+    {% if row.allowed %}<button type="button" class="text-button" data-dialog-open="preview-{{ row.channel }}">Edit preview</button>
+    {% elif row.channel == 'offerup' and row.current.browser_account_id %}<a href="{% url 'offerup_listing' row.current.pk %}">View tracked OfferUp listing</a>{% endif %}
   </div>
+  {% if row.allowed %}<dialog id="preview-{{ row.channel }}" class="review-dialog" aria-labelledby="preview-heading-{{ row.channel }}">
+    <div class="section-head"><h2 id="preview-heading-{{ row.channel }}">{{ row.channel.label }} preview</h2><button type="button" data-dialog-close>Close</button></div>
+    <p>{{ item.photos.count }} photos in inventory order. Title and description start with the confirmed item details. Price starts with the inventory asking price.</p>
+    <form class="flow" method="post" action="{% url 'edit_listing_preview' item.pk row.channel %}">
+      {% csrf_token %}<div class="fields">{{ row.form.as_p }}</div>
+      <div><button class="primary">Save preview</button></div>
+    </form>
+  </dialog>{% endif %}
+  {% endfor %}
+  <div><button class="primary" type="submit" form="preview-selection">Preview selected</button></div>
+  {% elif not item.frozen and not item.ask %}<p>Confirm the asking price and minimum to prepare listings.</p>
+  {% elif not item.frozen %}<p>Connect a marketplace in Settings to prepare a listing.</p>{% endif %}
   {% if not item.frozen and item.ask %}
-  <p><button class="primary" type="submit" form="publish-form">Publish selected</button></p>
   <details><summary>Register an assisted listing</summary>
-    <p class="muted">After posting on the marketplace, enter the exact item link and its asking price.</p>
+    <p class="muted">Enter the published item link and its asking price.</p>
     <form method="post" action="{% url 'assisted' item.pk %}" class="fields">{% csrf_token %}{{ assisted_form.as_p }}<div><button>Register listing</button></div></form>
   </details>
   {% endif %}

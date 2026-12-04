@@ -2,9 +2,13 @@
 {% block title %}Settings · Sell Hub{% endblock %}
 {% block content %}
 <div class="page-title"><div><h1>Settings</h1><p class="muted">Manage photo recognition, seller accounts, and listing defaults.</p></div></div>
-<p><a class="button" href="{% url 'workflows' %}">Marketplace workflows</a> <a class="button" href="{% url 'marketplace_support' %}">Marketplace support</a></p>
+<nav class="section-nav" aria-label="Settings sections">
+  <a href="#api-integrations">API-based integrations</a><a href="#browser-integrations">Browser-based integrations</a>
+  <a href="#pending-integrations">Pending integrations</a><a href="#ai-settings">AI Settings</a>
+</nav>
+<section id="api-integrations" class="flow"><h2>API-based integrations</h2>
 <div class="settings-grid">
-  <section class="panel" id="ebay"><h2>eBay US</h2><p class="muted">Seller OAuth</p>
+  <section class="panel" id="ebay"><h3>eBay US</h3><p class="muted">Seller OAuth</p>
     {% if ebay_callback %}<p>Register this as the eBay Auth Accepted URL <code>{{ ebay_callback }}</code></p>{% endif %}
     <form method="post" action="{% url 'save_ebay_settings' %}" class="flow"
           data-ebay-settings data-active-environment="{{ ebay_env }}">
@@ -19,19 +23,67 @@
       {% csrf_token %}<button>Connect eBay</button>
     </form>
     {% endif %}
+    {% include 'resale/seller_connections.html' with channel='ebay' %}
   </section>
-  <section class="panel" id="etsy"><h2>Etsy</h2><p class="muted">Production · Shop OAuth</p>
+  <section class="panel" id="etsy"><h3>Etsy</h3><p class="muted">Production · Shop OAuth</p>
     {% if etsy_app.callback %}<p>Register this as the Etsy redirect URI <code>{{ etsy_app.callback }}</code></p>
     {% else %}<p>Set the site's HTTPS address before connecting Etsy.</p>{% endif %}
     {% if etsy_app.saved %}<p>App credentials saved.</p>{% endif %}
     {% include 'resale/marketplace_oauth_form.html' with app=etsy_app %}
     {% if etsy_app.ready %}<form method="post" action="{% url 'oauth_start' 'etsy' %}">{% csrf_token %}<button>Connect Etsy</button></form>{% endif %}
+    {% include 'resale/seller_connections.html' with channel='etsy' %}
   </section>
-  <section class="panel" id="reverb"><h2>Reverb</h2><p class="muted">Personal access token</p>
+  <section class="panel" id="reverb"><h3>Reverb</h3><p class="muted">Personal access token</p>
     {% include 'resale/marketplace_environment.html' with marketplace='reverb' form=reverb_environment_form %}
     <form method="post" action="{% url 'reverb_connect' %}" class="flow">{% csrf_token %}{{ reverb_form.as_p }}<div><button>Verify and connect shop</button></div></form>
+    {% include 'resale/seller_connections.html' with channel='reverb' %}
   </section>
-  <section class="panel" id="openai"><h2>OpenAI photo recognition</h2>
+</div></section>
+<section id="browser-integrations" class="flow"><h2>Browser-based integrations</h2>
+  <div class="settings-grid">{% for integration in browser_integrations %}
+    <section class="panel" id="{{ integration.channel }}">
+      <h3>{{ integration.label }}</h3>
+      {% if not integration.enabled %}<p class="muted">Enable the private viewer on the deployment to connect a seller.</p>{% endif %}
+      {% for entry in integration.accounts %}{% with account=entry.account %}
+      <article class="listing flow">
+        <strong>{{ account.label }}</strong>
+        <div class="inline">
+          {% if integration.channel == 'offerup' %}
+          <a href="{% url 'offerup_permission' account.pk %}">Permissions</a>
+          <a href="{% url 'offerup_seller_inventory' account.pk %}">Inventory</a>
+          {% else %}
+          <a href="{% url 'craigslist_permission' account.pk %}">Permissions</a>
+          <a href="{% url 'dashboard' %}?marketplace=craigslist">Inventory</a>
+          {% endif %}
+          <a href="{% url 'browser_listing_setup' account.pk %}">Listing Setup</a>
+          {% if integration.channel == 'offerup' %}
+          <a href="{% url 'offerup_inbox' account.pk %}">Inbox Setup</a>
+          <a href="{% url 'browser_setup' account.pk %}">Browser Setup</a>
+          {% else %}<a href="#craigslist-inbox">Inbox Setup</a>{% endif %}
+          {% if entry.viewer_ready %}<a href="{% url 'interactive_viewer' account.pk %}">Interactive Browser</a>
+          {% else %}<span class="muted">Interactive Browser requires permission and an enabled viewer</span>{% endif %}
+        </div>
+        <form method="post" action="{% url 'revoke_browser_account' account.pk %}">
+          {% csrf_token %}<input type="hidden" name="settings" value="1"><button>Revoke account</button>
+        </form>
+      </article>
+      {% endwith %}{% empty %}<p class="muted">Add a seller account to get started.</p>{% endfor %}
+      <form class="inline" method="post" action="{% url 'add_browser_account' %}">
+        {% csrf_token %}<input type="hidden" name="settings" value="1">
+        <input type="hidden" name="marketplace" value="{{ integration.channel }}">
+        <label>Account label <input name="label" maxlength="100" required></label><button>Add seller account</button>
+      </form>
+    </section>
+  {% endfor %}</div>
+</section>
+<section id="pending-integrations" class="flow"><h2>Pending integrations</h2>
+  <div class="panel flow">
+    <ul class="inline pending-marketplaces">{% for channel in pending_integrations %}<li>{{ channel.label }}</li>{% endfor %}</ul>
+    <p id="craigslist-inbox" class="muted">Craigslist inbox setup is pending. Replies are available through CL chat and mail relay.</p>
+  </div>
+</section>
+<section id="ai-settings" class="flow"><h2>AI Settings</h2>
+  <section class="panel" id="openai"><h3>OpenAI photo recognition</h3>
     {% if openai_environment_key %}<p>Using the server key. Save settings to store it for this account.</p>
     {% elif openai_key_saved %}<p>API key saved.</p>
     {% else %}<p>Add an API key to enable photo analysis.</p>{% endif %}
@@ -61,18 +113,5 @@
     </form>
     {% endif %}
   </section>
-</div>
-{% if connections %}<section class="panel"><h2>Seller accounts</h2>
-  {% for row, form, can_read_inventory in connections %}
-  <details class="listing"><summary>{{ row.get_channel_display }} · {{ row.account }} · {{ row.environment }} · {% if row.enabled %}Connected{% else %}Disconnected{% endif %}</summary>
-    {% if row.enabled %}
-    {% if can_read_inventory %}
-    <form method="post" action="{% url 'refresh_owned_inventory' row.pk %}">{% csrf_token %}<button>Read seller inventory</button></form>
-    {% endif %}
-    <form method="post" action="{% url 'connection_action' row.pk %}" class="fields">{% csrf_token %}{{ form.as_p }}<div><button name="action" value="defaults">Save defaults</button></div></form>
-    <form method="post" action="{% url 'connection_action' row.pk %}">{% csrf_token %}<button name="action" value="disconnect">Disconnect</button></form>
-    {% endif %}
-  </details>
-  {% endfor %}
-</section>{% endif %}
+</section>
 {% endblock %}

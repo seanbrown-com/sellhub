@@ -74,7 +74,7 @@ summary:hover { text-decoration: underline; }
 .metrics div { background: var(--panel); border: 1px solid var(--border); padding: .9rem 1rem; border-radius: .75rem; }
 .metrics span { display: block; color: var(--muted); font-size: .86rem; }
 .metrics strong { display: block; font-size: clamp(1.25rem, 2.45vw, 1.9rem); font-variant-numeric: tabular-nums; }
-.filter { grid-template-columns: minmax(0, 2fr) 1fr 1fr auto; align-items: end; margin-bottom: 1rem; }
+.filter { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto; align-items: end; margin-bottom: 1rem; }
 .inventory-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; align-items: center; gap: .7rem; padding: .8rem 0; border-top: 1px solid var(--border); }
 .item-link { display: flex; gap: .75rem; align-items: center; color: var(--ink); text-decoration: none; min-width: 0; }
 .item-link span { overflow-wrap: anywhere; }
@@ -82,6 +82,17 @@ summary:hover { text-decoration: underline; }
 .item-link img, .thumb { width: 64px; height: 64px; flex: none; border-radius: .5rem; object-fit: cover; background: var(--soft); }
 .thumb { display: grid; place-items: center; color: var(--accent); }
 .inventory-row small, .listing small, .market small { display: block; color: var(--muted); }
+.inventory-marketplaces { display: grid; justify-items: start; gap: .35rem; }
+.marketplace-badges, .pending-marketplaces { display: flex; flex-wrap: wrap; list-style: none; gap: .35rem; padding: 0; margin: 0; }
+.marketplace-badges a { color: inherit; }
+.marketplace-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: .65rem; border-top: 1px solid var(--border); padding: .6rem 0; }
+.review-dialog { width: min(50rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; padding: 1rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--background); color: var(--ink); }
+.review-dialog::backdrop { background: rgb(14 22 17 / 55%); }
+.review-overlay { display: grid; justify-content: center; }
+.review-thumbnail { width: min(15rem, 100%); padding: .2rem; }
+.review-thumbnail img, .screenshot-dialog img { display: block; width: 100%; height: auto; }
+.screenshot-dialog { width: min(86rem, calc(100vw - 2rem)); }
+.pending-marketplaces li { padding: .3rem .55rem; background: var(--panel); border: 1px solid var(--border); border-radius: .35rem; }
 .amount { font-weight: 740; font-variant-numeric: tabular-nums; }
 .pill { display: inline-block; background: #edf2ee; color: #394f43; padding: .12rem .55rem; border-radius: 1rem; font-size: .8rem; font-weight: 680; }
 .pill.active, .pill.ended, .pill.verified, .pill.sold_closed, .notice.success { color: #16492e; background: #e2f2e6; }

@@ -4,7 +4,7 @@ from django.urls import path
 from django.views.decorators.http import require_http_methods, require_safe
 
 from . import (
-    views, workflow_craigslist, workflow_facebook, workflow_inbox_views, workflow_offerup, workflow_offerup_direct, workflow_offerup_listing, workflow_permission_views,
+    browser_settings, listing_review, views, workflow_craigslist, workflow_facebook, workflow_inbox_views, workflow_offerup, workflow_offerup_direct, workflow_offerup_listing, workflow_permission_views,
     workflow_recording_views, workflow_viewer, workflow_views,
 )
 
@@ -36,6 +36,12 @@ urlpatterns = [
     path("items/<uuid:item_id>/price/", mutate(views.price), name="price"),
     path("items/<uuid:item_id>/draft-listings/", mutate(views.generate), name="generate"),
     path("items/<uuid:item_id>/previews/<int:draft_id>/", mutate(views.edit_draft), name="edit_draft"),
+    path("items/<uuid:item_id>/listing-preview/<str:channel>/", mutate(views.edit_listing_preview), name="edit_listing_preview"),
+    path("items/<uuid:item_id>/preview-selected/", mutate(views.preview_selected), name="preview_selected"),
+    path("items/<uuid:item_id>/listing-review/", read(listing_review.review_page), name="listing_review"),
+    path("items/<uuid:item_id>/listing-review/publish/", mutate(listing_review.publish), name="publish_review"),
+    path("items/<uuid:item_id>/listing-review/<str:channel>/capture/", mutate(listing_review.capture), name="capture_listing_review"),
+    path("items/<uuid:item_id>/listing-review/<str:channel>/image/", read(listing_review.image), name="listing_review_image"),
     path("items/<uuid:item_id>/publish/", mutate(views.publish_selected), name="publish"),
     path("items/<uuid:item_id>/assisted/", mutate(views.assisted), name="assisted"),
     path("items/<uuid:item_id>/mark-sold/", mutate(views.sold), name="mark_sold"),
@@ -84,6 +90,8 @@ urlpatterns = [
     path("workflows/offerup/listings/<int:pk>/", mutate(workflow_offerup_listing.offerup_listing),
          name="offerup_listing"),
     path("workflows/accounts/", read(workflow_views.browser_accounts), name="browser_accounts"),
+    path("connections/browser/<int:pk>/listing/", mutate(browser_settings.listing_setup), name="browser_listing_setup"),
+    path("connections/browser/<int:pk>/setup/", read(browser_settings.browser_setup), name="browser_setup"),
     path("workflows/accounts/add/", mutate(workflow_views.add_browser_account), name="add_browser_account"),
     path("workflows/accounts/<int:pk>/revoke/", mutate(workflow_views.revoke_browser_account),
          name="revoke_browser_account"),

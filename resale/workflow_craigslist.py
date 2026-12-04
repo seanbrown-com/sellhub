@@ -18,7 +18,14 @@ from .models import BrowserWorkflowAccount, Channel, Item, ItemStatus, Listing, 
 from .operations import end_job, refresh_item
 from .photo_manifest import file_payloads
 from .providers.base import ProviderError
-from .workflow_viewer import ViewerError, craigslist_browser_enabled, craigslist_viewer_allowed, viewer_request
+from .workflow_viewer import ViewerError, craigslist_browser_enabled, craigslist_viewer_allowed, current_viewer, viewer_request
+
+
+POST_KEY_PREFIX = "craigslist-browser-post:"
+
+
+def pending_post(draft):
+    return draft.item.operations.filter(key=f"{POST_KEY_PREFIX}{draft.pk}", state=OperationState.PENDING).first()
 
 
 class PublicListingForm(forms.Form):
@@ -33,7 +40,7 @@ def approved_draft(request, pk):
 
 
 def active_seller(request, action, *, lock=False):
-    current = request.session.get("browser_viewer", {})
+    current = current_viewer(request, Channel.CRAIGSLIST)
     accounts = BrowserWorkflowAccount.objects.select_for_update() if lock else BrowserWorkflowAccount.objects
     account = accounts.filter(pk=current.get("account"), owner=request.user, marketplace=Channel.CRAIGSLIST).first()
     saved = getattr(account, "browser_session", None)
@@ -64,9 +71,18 @@ def approved_values(draft, *, reconcile=False):
 
 
 def draft_page(request, draft, account, details_form=None):
+    from .listing_review import reviewing_draft
+
     details = craigslist_details(draft.item, draft.snapshot)
+    posting = pending_post(draft)
     return render(request, "resale/craigslist_draft.html", {
-        "draft": draft, "item": draft.item, "account": account, "url_form": PublicListingForm(),
+        "draft": draft, "item": draft.item, "account": account,
+        "url_form": PublicListingForm(initial={"url": posting.payload.get("url")} if posting else None),
+        "post_pending": bool(posting),
+        "in_listing_review": reviewing_draft(request, draft),
+        "can_clear_post": bool(posting and account and posting.browser_account_id == account.pk
+                               and not posting.payload.get("remote_id") and posting.lease_until
+                               and posting.lease_until <= timezone.now()),
         "details_form": details_form if details_form is not None else CraigslistDetailsForm(initial=details),
         "missing_details": [CraigslistDetailsForm.base_fields[field].label
                             for field in ("manufacturer", "model_number", "condition_code") if not details[field]],
@@ -92,7 +108,13 @@ def craigslist_prepare(request, pk):
     try:
         account, key = active_seller(request, "publish")
         action = request.POST.get("action")
+        if pending_post(draft):
+            raise ProviderError("Verify the pending Craigslist post before preparing another listing.")
         if action in {"save_start", "save_fill"}:
+            from .listing_review import reviewing_draft
+
+            if reviewing_draft(request, draft):
+                raise ProviderError("Edit the Craigslist preview on the item, then select Craigslist again.")
             form = CraigslistDetailsForm(request.POST)
             if action == "save_start":
                 form.fields["zip_code"].required = True
@@ -114,7 +136,8 @@ def craigslist_prepare(request, pk):
                                              "category": draft.snapshot["category"], "values": values})
             messages.success(request, "Craigslist posting details are ready. Open the viewer to check them and continue to the map.")
         elif action == "fill":
-            viewer_request(key, "clfill", {"values": values, "reply_options": True})
+            viewer_request(key, "clfill", {"values": values, "reply_options": True, "draft": draft.pk,
+                                          "subarea": draft.snapshot.get("subarea", ""), "category": draft.snapshot["category"]})
             messages.success(request, "Approved fields and reply options filled. Check location and continue in Craigslist.")
         elif action == "photos":
             manifest = draft.snapshot.get("photo_manifest")
@@ -136,40 +159,73 @@ def craigslist_prepare(request, pk):
     return redirect("craigslist_draft", pk=pk)
 
 
+def register_listing(request, draft, remote_id, url):
+    if craigslist_listing(url) != (remote_id, url):
+        raise ProviderError("Enter a public Craigslist listing URL from your seller dashboard.")
+    account, key = active_seller(request, "publish")
+    values = approved_values(draft, reconcile=True)
+    observed = viewer_request(key, "clverify", {"url": url, "title": values["title"], "price": values["price"]})
+    if observed != {"remote_id": remote_id, "url": url, "state": "active"}:
+        raise ProviderError("Sell Hub could not verify the exact public Craigslist listing.")
+    with transaction.atomic():
+        item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
+        current_account, _ = active_seller(request, "publish", lock=True)
+        draft.refresh_from_db()
+        draft.item = item
+        posting = pending_post(draft)
+        if posting and (posting.browser_account_id != account.pk
+                        or posting.payload.get("remote_id", remote_id) != remote_id):
+            raise ProviderError("Verify the Craigslist listing associated with this seller and attempt.")
+        if current_account.pk != account.pk or approved_values(draft, reconcile=True) != values:
+            raise ProviderError("The approved draft or connected Craigslist account changed during verification.")
+        listing = Listing.objects.create(
+            item=item, channel=Channel.CRAIGSLIST, draft=draft, browser_account=account, price=Decimal(values["price"]),
+            remote_id=remote_id, url=url, state=ListingState.ACTIVE, observed_state=ListingState.ACTIVE,
+            verification_source="marketplace", last_verified_at=timezone.now(),
+        )
+        if item.status in {ItemStatus.SOLD_PENDING, ItemStatus.SOLD_CLOSED}:
+            end_job(item, listing, item.sales.filter(canceled_at__isnull=True).first())
+        if posting:
+            posting.listing = listing
+            posting.state = OperationState.VERIFIED
+            posting.message = "Craigslist publication verified."
+            posting.lease_until = None
+            posting.save(update_fields=["listing", "state", "message", "lease_until"])
+        audit(item, "Craigslist publication verified", actor=request.user, source="marketplace", remote_id=remote_id)
+        refresh_item(item)
+    return listing
+
+
 @require_POST
 @never_cache
 def craigslist_register(request, pk):
     draft = approved_draft(request, pk)
+    if request.POST.get("action") == "clear":
+        try:
+            with transaction.atomic():
+                Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
+                account, _ = active_seller(request, "publish", lock=True)
+                posting = pending_post(draft)
+                if (not posting or posting.browser_account_id != account.pk or posting.payload.get("remote_id")
+                        or not posting.lease_until or posting.lease_until > timezone.now()
+                        or request.POST.get("checked") != "1"):
+                    raise ProviderError("Check your Craigslist postings and confirm the attempt before clearing it.")
+                posting.state = OperationState.CANCELED
+                posting.message = "Seller checked Craigslist and cleared the pending attempt."
+                posting.save(update_fields=["state", "message"])
+            messages.info(request, "The pending Craigslist attempt was cleared.")
+        except ProviderError as error:
+            messages.error(request, str(error))
+        return redirect("craigslist_draft", pk=pk)
     form = PublicListingForm(request.POST)
     target = craigslist_listing(form.cleaned_data["url"]) if form.is_valid() else None
     if not target:
         messages.error(request, "Enter the full public Craigslist listing URL from your seller dashboard.")
         return redirect("craigslist_draft", pk=pk)
-    remote_id, url = target
     try:
-        account, key = active_seller(request, "publish")
-        values = approved_values(draft, reconcile=True)
-        observed = viewer_request(key, "clverify", {"url": url, "title": values["title"], "price": values["price"]})
-        if observed != {"remote_id": remote_id, "url": url, "state": "active"}:
-            raise ProviderError("Sell Hub could not verify the exact public Craigslist listing.")
-        with transaction.atomic():
-            item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
-            current_account, _ = active_seller(request, "publish", lock=True)
-            draft.refresh_from_db()
-            draft.item = item
-            if current_account.pk != account.pk or approved_values(draft, reconcile=True) != values:
-                raise ProviderError("The approved draft or connected Craigslist account changed during verification.")
-            listing = Listing.objects.create(
-                item=item, channel=Channel.CRAIGSLIST, draft=draft, browser_account=account, price=Decimal(values["price"]),
-                remote_id=remote_id, url=url, state=ListingState.ACTIVE, observed_state=ListingState.ACTIVE,
-                verification_source="marketplace", last_verified_at=timezone.now(),
-            )
-            if item.status in {ItemStatus.SOLD_PENDING, ItemStatus.SOLD_CLOSED}:
-                end_job(item, listing, item.sales.filter(canceled_at__isnull=True).first())
-            audit(item, "Craigslist publication verified", actor=request.user, source="marketplace", remote_id=remote_id)
-            refresh_item(item)
+        register_listing(request, draft, *target)
         messages.success(request, "Craigslist publication verified and tracked.")
-        return redirect("detail", item_id=item.pk)
+        return redirect("detail", item_id=draft.item_id)
     except (ProviderError, ViewerError) as error:
         messages.error(request, str(error))
     except IntegrityError:
