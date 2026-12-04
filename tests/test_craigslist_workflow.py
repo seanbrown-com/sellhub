@@ -7,7 +7,7 @@ import pytest
 from django.urls import reverse
 
 from deploy.browser_egress import Relay
-from deploy.craigslist_page import CraigslistPageError, seller_fingerprint
+from deploy.craigslist_page import CraigslistPageError, select_condition, seller_fingerprint
 from deploy.viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing
 from resale.drafts import craigslist_details
 from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
@@ -46,6 +46,46 @@ def test_craigslist_details_default_to_verified_facts_and_preserve_overrides():
     assert details["condition_code"] == "fair"
     item.condition = "Used; no obvious external damage visible"
     assert craigslist_details(item, {})["condition_code"] == ""
+
+
+def test_craigslist_condition_uses_the_visible_widget_and_confirms_the_submitted_value():
+    api = pytest.importorskip("playwright.async_api")
+
+    async def exercise():
+        async with api.async_playwright() as playwright:
+            browser = await playwright.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            page = await browser.new_page(offline=True)
+            await page.set_content("""
+                <label for="ui-id-1-button">
+                  <span>condition</span><span hidden>• autofilled</span>
+                  <select name="condition" id="ui-id-1" hidden>
+                    <option value="">-</option><option value="20">like new</option><option value="40">good</option>
+                  </select><span id="ui-id-1-button" role="combobox" tabindex="0" aria-owns="ui-id-1-menu">-</span>
+                </label>
+                <ul role="listbox"><li role="option">like new</li></ul>
+                <ul id="ui-id-1-menu" role="listbox" hidden>
+                  <li role="option" data-value="20">like new</li><li role="option" data-value="40">good</li>
+                </ul>
+                <script>
+                  const control = document.getElementById("ui-id-1-button");
+                  const menu = document.getElementById("ui-id-1-menu");
+                  control.onclick = () => { menu.hidden = false; };
+                  menu.onclick = ({ target }) => {
+                    control.textContent = target.textContent;
+                    if (target.dataset.value === "20") {
+                      document.querySelector("select[name=condition]").value = target.dataset.value;
+                    }
+                    menu.hidden = true;
+                  };
+                </script>
+            """)
+            await select_condition(page, "like new")
+            assert await page.locator("select[name=condition]").input_value() == "20"
+            with pytest.raises(CraigslistPageError, match="did not select the approved condition"):
+                await select_condition(page, "good")
+            await browser.close()
+
+    asyncio.run(exercise())
 
 
 def test_craigslist_viewer_commands_against_local_browser_fixture():

@@ -1,4 +1,5 @@
 """Bounded Playwright helpers for Craigslist's first-party seller pages."""
+import json
 import re
 from base64 import b64decode
 from decimal import Decimal
@@ -13,6 +14,7 @@ ACCOUNT_HOST = "accounts.craigslist.org"
 POST_HOST = "post.craigslist.org"
 TITLE_INPUT = "#PostingTitle, input[name=PostingTitle]"
 TITLE_LABEL = re.compile(r"^(?:posting )?title$", re.I)
+CONDITION_SELECT = "select:is(#condition, [name=condition], [name$='[condition]'])"
 OWNER_POSTING_TYPE = "for sale by owner"
 UNAVAILABLE = re.compile(
     r"(?:this posting has (?:expired|been (?:deleted by its author|removed|flagged for removal)))[.!]?", re.I,
@@ -109,8 +111,9 @@ async def fill_details(page, values, *, reply_options=False):
 
 async def select_condition(page, condition):
     label = label_pattern("condition")
-    control = page.locator("select#condition, select[name=condition]").or_(
-        page.get_by_label(label),
+    # Craigslist replaces the native select with an unnamed jQuery UI combobox beside it.
+    control = page.locator(f"{CONDITION_SELECT}, {CONDITION_SELECT} + [role=combobox]").or_(
+        page.get_by_label(label).and_(page.locator("select, [role=combobox]")),
     ).or_(
         page.get_by_role("combobox", name=label),
     ).filter(visible=True)
@@ -118,24 +121,28 @@ async def select_condition(page, condition):
     await wait_for_posting_control(control, message)
     if await control.count() != 1:
         raise CraigslistPageError(message)
+    approved = label_pattern(condition)
     if await control.evaluate("element => element.tagName") == "SELECT":
         options = await control.locator("option").evaluate_all(
             "options => options.map(option => ({label: option.label, value: option.value, disabled: option.disabled}))",
         )
-        matches = [option["value"] for option in options if not option["disabled"]
-                   and label_pattern(condition).fullmatch(option["label"])]
+        matches = [option["value"] for option in options if not option["disabled"] and approved.fullmatch(option["label"])]
         if len(matches) == 1:
             await control.select_option(value=matches[0], timeout=2_000)
             if await control.input_value() == matches[0]:
                 return
     else:
         await control.click(timeout=2_000)
-        option = page.get_by_role("option", name=label_pattern(condition)).filter(visible=True)
+        menu_id = await control.get_attribute("aria-controls") or await control.get_attribute("aria-owns")
+        menu = page.locator(f"[id={json.dumps(menu_id)}]") if menu_id else page
+        option = menu.get_by_role("option", name=approved).filter(visible=True)
         await wait_for_posting_control(option, "Craigslist did not offer the approved condition. Check it in the viewer.")
         if await option.count() == 1:
             await option.click(timeout=2_000)
             selected = await control.evaluate("element => element.value || element.innerText")
-            if label_pattern(condition).fullmatch(selected or ""):
+            backing = control.locator("xpath=preceding-sibling::*[1][self::select]").and_(page.locator(CONDITION_SELECT))
+            submitted = await backing.evaluate("select => select.selectedOptions[0]?.label") if await backing.count() else selected
+            if approved.fullmatch(selected or "") and approved.fullmatch(submitted or ""):
                 return
     raise CraigslistPageError("Craigslist did not select the approved condition. Check it in the viewer.")
 
