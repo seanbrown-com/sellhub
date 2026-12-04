@@ -247,7 +247,13 @@ async def add_photos(page, photos):
     ], timeout=4_000)
 
 
-async def continue_review_step(page, name):
+def posting_map(page):
+    return page.locator("#map, #cl-map, .leaflet-container, [aria-label='map' i]").filter(visible=True)
+
+
+async def continue_review_step(page, name, destination, message):
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
     control = page.get_by_role("button", name=label_pattern(name)).filter(visible=True)
     await wait_for_posting_control(control, f"Use {name} in the Craigslist viewer to continue preparing this listing.")
     if await control.count() != 1 or https_hostname(page.url) != POST_HOST or not await control.is_enabled():
@@ -255,26 +261,41 @@ async def continue_review_step(page, name):
     action = await control.get_attribute("formaction") or await control.evaluate("button => button.form?.action")
     if not action or https_hostname(urljoin(page.url, action)) != POST_HOST:
         raise CraigslistPageError("Check the next posting step in the Craigslist viewer.")
-    element = await control.element_handle(timeout=2_000)
-    await control.click(timeout=4_000)
-    await element.wait_for_element_state("hidden", timeout=6_000)
+    try:
+        await control.click(timeout=4_000)
+    except PlaywrightTimeout:
+        # A slow navigation can outlast the click timeout after Craigslist has accepted the form.
+        pass
+    await wait_for_posting_control(destination, message)
+    if https_hostname(page.url) != POST_HOST:
+        raise CraigslistPageError("Check the next posting step in the Craigslist viewer.")
 
 
 async def advance_to_review(page, values, photos):
-    await continue_review_step(page, "continue")
-    map_control = page.locator("#map, .leaflet-container, [aria-label='map' i]").filter(visible=True)
-    await wait_for_posting_control(map_control, "Review the Craigslist map in the seller browser.")
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    map_control = posting_map(page)
+    if not await map_control.count():
+        await continue_review_step(page, "continue", map_control, "Craigslist did not open the map. Check the posting form in the viewer.")
     zip_code = values.get("zip_code", "")
-    postal = page.locator("input[name=postal], input[name=postal_code], input#postal_code")
-    if not zip_code or await postal.count() != 1 or await postal.input_value() != zip_code:
-        raise CraigslistPageError("Confirm the map location in the Craigslist viewer, then continue to the images page.")
-    # The same Continue caption can appear on consecutive documents. Check the map and upload landmarks separately.
-    await continue_review_step(page, "continue")
+    postal = page.locator("input:is([name=postal], [name=postal_code], #postal, #postal_code)").or_(
+        page.get_by_label(label_pattern("ZIP code")).and_(page.locator("input")),
+    ).filter(visible=True)
+    if (https_hostname(page.url) != POST_HOST or not zip_code
+            or await postal.count() != 1 or await postal.input_value() != zip_code):
+        raise CraigslistPageError("Confirm the map location and approved ZIP code in the Craigslist viewer, then retry Prepare and capture.")
+    images_step = page.get_by_role("button", name=label_pattern("done with images")).filter(visible=True)
+    await continue_review_step(page, "continue", images_step, "Craigslist did not open the images page. Check the map in the viewer.")
     await add_photos(page, photos)
-    await page.wait_for_function(r"""count => Array.from(document.images).filter(image =>
-        image.complete && image.naturalWidth && /^https:\/\/images\.craigslist\.org\//.test(image.currentSrc)
-    ).length >= count""", arg=len(photos), timeout=9_000)
-    await continue_review_step(page, "done with images")
+    try:
+        await page.wait_for_function(r"""count => Array.from(document.images).filter(image =>
+            image.complete && image.naturalWidth && /^https:\/\/images\.craigslist\.org\//.test(image.currentSrc)
+        ).length >= count""", arg=len(photos), timeout=9_000)
+    except PlaywrightTimeout:
+        raise CraigslistPageError("Craigslist did not confirm all photo uploads. Check the images page in the viewer.") from None
+    preview = page.locator("#titletextonly").filter(visible=True)
+    await continue_review_step(page, "done with images", preview,
+                               "Craigslist did not open the final preview. Check the images page in the viewer.")
 
 
 async def review_publish_button(page, values, photo_count):

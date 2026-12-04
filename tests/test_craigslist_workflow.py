@@ -1,6 +1,7 @@
 import asyncio
 import os
 from base64 import b64decode
+from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
@@ -171,6 +172,72 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
             review = await viewer.command("capturereview", capture)
             assert await viewer.command("clpublish", review) == {"remote_id": REMOTE, "url": PUBLIC}
             assert publishes == ["POST"]
+            await browser.close()
+
+    asyncio.run(exercise())
+
+
+def test_craigslist_staging_resumes_after_correcting_the_map_zip(monkeypatch):
+    api = pytest.importorskip("playwright.async_api")
+    from deploy.browser_viewer import Viewer
+
+    base = "https://post.craigslist.org/staging/"
+    photo_url = "https://images.craigslist.org/approved_300x300.jpg"
+    opens, submissions = [], []
+
+    async def open_details(page, fingerprint, subarea, category):
+        opens.append(category)
+        await page.goto(base + "details")
+
+    monkeypatch.setattr("deploy.browser_viewer.open_posting_form", open_details)
+    pages = {
+        CRAIGSLIST_ACCOUNT: f'<header>{EMAIL}<a href="/logout">log out</a></header>',
+        base + "details": """<form action="map" method="post">
+            <input id="PostingTitle"><textarea id="PostingBody"></textarea><input id="price">
+            <input name="postal"><fieldset><legend>reply options</legend><span>CL mail relay</span>
+              <label><input type="checkbox">CL chat</label></fieldset><button>continue</button></form>""",
+        base + "map": """<div class="leaflet-container">Location preview</div><form action="photos" method="post">
+            <input type="hidden" name="postal" value="98002"><label for="postal">ZIP code</label>
+            <input id="postal" name="visible_postal" value="98002"><input type="submit" value="continue"></form>""",
+        base + "photos": f"""<form action="preview" method="post">
+            <input type="file" multiple hidden onchange="document.getElementById('image').src='{photo_url}'">
+            <img id="image"><button>done with images</button></form>""",
+        base + "preview": f"""<h1 class="postingtitle"><span id="titletextonly">Approved item</span>
+            <span class="price">$150</span></h1><div id="postingbody">Approved description</div>
+            <div id="thumbs"><img src="{photo_url}"></div>
+            <form action="publish" method="post"><button>publish</button></form>""",
+    }
+
+    async def fixture(route):
+        url = route.request.url
+        if url == photo_url:
+            return await route.fulfill(path=Path(__file__).parent / "fixtures" / "cymbal.jpg", content_type="image/jpeg")
+        if route.request.method == "POST":
+            submissions.append(url)
+        await route.fulfill(status=200 if url in pages else 404, body=pages.get(url, ""), content_type="text/html")
+
+    async def exercise():
+        async with api.async_playwright() as playwright:
+            browser = await playwright.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            context = await browser.new_context(offline=True)
+            await context.route("**/*", fixture)
+            page = await context.new_page()
+            viewer = Viewer(context, page, "", "", IDENTITY)
+            await viewer.command("verify", {})
+            values = {"title": "Approved item", "description": "Approved description", "price": "150", "zip_code": "98391"}
+            stage = {"draft": 42, "subarea": "Tacoma / Pierce", "category": "Electronics", "values": values,
+                     "photos": [{"name": "approved.jpg", "buffer": "AQID"}]}
+            with pytest.raises(CraigslistPageError, match="Confirm the map location"):
+                await viewer.command("clstage", stage)
+            assert page.url == base + "map"
+            assert submissions == [base + "map"]
+            await page.locator("#postal").fill("98391")
+            await viewer.command("clstage", stage)
+            assert opens == ["Electronics"]
+            assert submissions == [base + step for step in ("map", "photos", "preview")]
+            assert page.url == base + "preview"
+            review = await viewer.command("capturereview", {"draft": 42, "values": values, "photo_count": 1})
+            assert review["review"]
             await browser.close()
 
     asyncio.run(exercise())
