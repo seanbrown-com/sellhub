@@ -8,7 +8,7 @@ The Settings support screen resolves capabilities against the signed-in owner's 
 | Reverb | Official shop token with selected API environment | Publish, exact SKU readback and withdrawal. Edit in seller dashboard. | Scope-gated seller inventory preview, bounded pagination. | Unavailable. |
 | Etsy | Official OAuth for USD shop | Eligible publication, exact shop/listing readback and deactivation. Edit in seller dashboard. | Scope-gated active listings preview. | Unavailable. |
 | OfferUp | Verified seller browser session and direct web-service pilot | Browser submission after owner review. Direct mark-sold and archive for tracked listings with separate grants and independent readback. | Direct read of selling and archived listings. | Direct text reads with a separate grant. Browser mapping available. |
-| Facebook Marketplace | Permission-gated OpenTabs and assisted fallback | Queue approved local-pickup posts, link exact listings, confirm visibility, and request verified deletion. | Seller inventory preview and listing IDs. | On marketplace. |
+| Facebook Marketplace | Permission-gated OpenTabs and assisted fallback | Review and queue local-pickup posts from the item, confirm buyer visibility, and request verified deletion. | Linked seller inventory and listing category catalog. | On marketplace. |
 | Mercari US | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
 | Vinted | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
 | Depop | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable pending approved partner access. | On marketplace. |

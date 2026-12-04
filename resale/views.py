@@ -24,7 +24,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django.views.decorators.http import require_POST
 
 from . import credentials, listing_review, marketplace_config, openai_config
-from .browser_settings import BROWSER_CHANNELS, browser_integrations
+from .browser_settings import BROWSER_CHANNELS, browser_integrations, facebook_integration
 from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
 from .drafts import DraftForm, eligibility, item_marketplace_form, make_drafts
 from .forms import (
@@ -54,7 +54,7 @@ from .workflow_viewer import craigslist_browser_enabled, offerup_browser_enabled
 
 def item_channel_forms(item, data=None):
     return [(channel, item_marketplace_form(channel, item, data))
-            for channel in Channel if channel in DIRECT or channel in BROWSER_CHANNELS]
+            for channel in Channel if channel in DIRECT or channel in (*BROWSER_CHANNELS, Channel.FACEBOOK)]
 
 
 class OwnerLogin(LoginView):
@@ -753,7 +753,9 @@ def connections(request):
     return render(request, "resale/connections.html", {
         "connections": [(row, DefaultsForm(row.channel, initial=row.defaults), owned_inventory_available(row)) for row in rows],
         "browser_integrations": browser_integrations(request.user),
-        "pending_integrations": [channel for channel in Channel if channel not in DIRECT and channel not in BROWSER_CHANNELS],
+        "facebook_integration": facebook_integration(request.user),
+        "pending_integrations": [channel for channel in Channel
+                                 if channel not in DIRECT and channel not in (*BROWSER_CHANNELS, Channel.FACEBOOK)],
         "ebay_app": ebay_app, "ebay_env": ebay_env, "ebay_keysets": ebay_keysets,
         "ebay_callback": credentials.oauth_callback_url(Channel.EBAY),
         "ebay_form": EbaySettingsForm(initial={

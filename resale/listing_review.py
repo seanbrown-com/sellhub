@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from . import marketplace_config, workflow_craigslist, workflow_offerup
+from . import marketplace_config, workflow_craigslist, workflow_facebook, workflow_offerup
 from .browser_settings import BROWSER_CHANNELS, integration_accounts
 from .channels import DIRECT, publish_environment
 from .drafts import DraftForm, draft_digest, eligibility, preview
@@ -19,6 +19,7 @@ from .models import Channel, Connection, Item, Listing, ListingDraft, Operation,
 from .operations import approve_publish
 from .photo_manifest import file_payloads
 from .providers.base import ProviderError
+from .providers.facebook import CONDITIONS as FACEBOOK_CONDITIONS
 from .workflow_viewer import ViewerError, current_viewer, live_viewer_allowed, resume_saved_viewer, viewer_request
 
 
@@ -51,14 +52,22 @@ def has_pending_post(item, channel):
     return channel in BROWSER_CHANNELS and item.operations.filter(key__startswith=prefix, state=OperationState.PENDING).exists()
 
 
+def publishing_accounts(request, connections):
+    sellers = {**connections, **browser_sellers(request)}
+    facebook = workflow_facebook.publishing_account(request.user)
+    if facebook:
+        sellers[Channel.FACEBOOK] = facebook
+    return sellers
+
+
 def rows_for(request, item, connections):
-    browser = browser_sellers(request)
+    sellers = publishing_accounts(request, connections)
     drafts = {draft.channel: draft for draft in item.drafts.filter(revision=item.revision).order_by("pk")}
     open_listings = {listing.channel: listing for listing in item.listings.exclude(state__in=Listing.CLOSED)}
     for channel in Channel:
-        if channel not in connections and channel not in browser:
+        if channel not in sellers:
             continue
-        connection = connections.get(channel) or browser[channel]
+        connection = sellers[channel]
         initial = drafts[channel].snapshot if channel in drafts else draft_values(item, channel, connection)
         allowed = eligibility(item, channel) and channel not in open_listings and not has_pending_post(item, channel)
         yield {"channel": channel, "account": str(connection.account if channel in DIRECT else connection.label),
@@ -98,7 +107,7 @@ def validated_snapshot(form, floor):
 
 
 def edit_preview(request, item, channel):
-    sellers = {**connections_for(item.owner), **browser_sellers(request)}
+    sellers = publishing_accounts(request, connections_for(item.owner))
     if channel not in sellers:
         raise ValidationError("Connect the marketplace before editing its preview.")
     draft = editable_draft(item, channel, sellers[channel])
@@ -116,9 +125,7 @@ def reviewing_draft(request, draft):
 
 def begin(request, item):
     chosen = set(request.POST.getlist("marketplace"))
-    api = connections_for(item.owner)
-    browser = browser_sellers(request)
-    sellers = {**api, **browser}
+    sellers = publishing_accounts(request, connections_for(item.owner))
     if not chosen or not chosen <= sellers.keys():
         raise ValidationError("Select at least one connected marketplace.")
     photo_ids = list(item.photos.values_list("pk", flat=True))
@@ -131,13 +138,17 @@ def begin(request, item):
             checked = validated_snapshot(DraftForm(channel, draft.snapshot), item.floor)
         except ValidationError as error:
             raise ValidationError(f"Edit the {channel.label} preview. {error.messages[0]}") from None
+        if channel == Channel.FACEBOOK and not all(checked.get(key) for key in ("category", "condition_code", "location")):
+            raise ValidationError("Edit the Facebook Marketplace preview and enter its category, condition, and location.")
+        if channel == Channel.FACEBOOK:
+            checked["shipping"] = "Local pickup"
         if draft.approved_at and (draft.snapshot.get("photo_ids") != photo_ids
                                   or draft.snapshot.get("approved_floor") != str(item.floor)):
             draft.approved_at = None
         draft.snapshot = {**draft.snapshot, **checked}
         draft.save(update_fields=["snapshot", "approved_at"])
         drafts.append(draft)
-    browsers_to_approve = [draft.pk for draft in drafts if draft.channel in browser and not draft.approved_at]
+    browsers_to_approve = [draft.pk for draft in drafts if draft.channel not in DIRECT and not draft.approved_at]
     if browsers_to_approve:
         approve_publish(item, browsers_to_approve)
         for draft in drafts:
@@ -147,7 +158,7 @@ def begin(request, item):
         for draft in drafts
     ]}
     url = reverse("listing_review", args=[item.pk])
-    return redirect(url + ("?prepare=1" if chosen & browser.keys() else ""))
+    return redirect(url + ("?prepare=1" if chosen.intersection(BROWSER_CHANNELS) else ""))
 
 
 def selection(request, item):
@@ -177,7 +188,7 @@ def browser_session(request, entry):
 
 
 def review_ready(selected):
-    return all(entry["channel"] in DIRECT or entry.get("ready") for entry in selected["entries"])
+    return all(entry["channel"] not in BROWSER_CHANNELS or entry.get("ready") for entry in selected["entries"])
 
 
 @never_cache
@@ -188,8 +199,14 @@ def review_page(request, item_id):
     except ValidationError as error:
         messages.error(request, error.messages[0])
         return redirect("detail", item_id=item.pk)
+    rows = []
+    for entry in selected["entries"]:
+        draft = drafts[entry["draft"]]
+        if entry["channel"] == Channel.FACEBOOK:
+            entry = {**entry, "condition_label": dict(FACEBOOK_CONDITIONS).get(draft.snapshot.get("condition_code"))}
+        rows.append((entry, draft))
     return render(request, "resale/listing_review.html", {
-        "item": item, "rows": [(entry, drafts[entry["draft"]]) for entry in selected["entries"]],
+        "item": item, "rows": rows,
         "browser_channels": BROWSER_CHANNELS,
         "ready": review_ready(selected),
         "auto_prepare": request.GET.get("prepare") == "1",
@@ -333,11 +350,17 @@ def publish(request, item_id):
         selected, drafts = selection(request, item)
         api = connections_for(item.owner)
         browser = []
+        facebook = None
         for entry in selected["entries"]:
             channel = entry["channel"]
             if channel in DIRECT:
                 if channel not in api or api[channel].pk != entry["seller"]:
                     raise ValidationError("A seller connection changed. Preview the selected marketplaces again.")
+                continue
+            if channel == Channel.FACEBOOK:
+                if request.POST.get("confirm_facebook") != "yes":
+                    raise ValidationError("Confirm Facebook’s pickup location and USD currency before publishing.")
+                facebook = entry
                 continue
             account, key = browser_session(request, entry)
             if not entry.get("ready") or not entry.get("review") or entry.get("viewer") != key:
@@ -350,6 +373,11 @@ def publish(request, item_id):
             api_ids = [draft.pk for draft in drafts.values() if draft.channel in DIRECT]
             if api_ids:
                 approve_publish(item, api_ids)
+            if facebook:
+                account = workflow_facebook.seller_accounts(request.user).select_for_update().filter(pk=facebook["seller"]).first()
+                draft = drafts[facebook["draft"]]
+                workflow_facebook.queue_publication(item, draft, account, draft.snapshot["condition_code"], draft.snapshot["location"])
+            if api_ids or facebook:
                 from .tasks import notify_worker
                 notify_worker()
         request.session.pop(SESSION_KEY, None)
@@ -364,6 +392,8 @@ def publish(request, item_id):
                 messages.error(request, f"{draft.get_channel_display()} needs review. {error}")
         if api_ids:
             messages.info(request, "API publication queued. Active marketplaces appear after verification.")
+        if facebook:
+            messages.info(request, "Facebook publication queued. After Facebook review, confirm buyer visibility from the item.")
     except (ValidationError, ProviderError, ViewerError, IntegrityError) as error:
         messages.error(request, error.messages[0] if isinstance(error, ValidationError) else
                        "A matching listing or attempt already exists." if isinstance(error, IntegrityError) else str(error))

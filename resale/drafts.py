@@ -11,6 +11,7 @@ from .channels import DIRECT
 from .forms import usd
 from .models import Channel, ItemKind, Listing, ListingDraft
 from .providers.ebay import CONDITION_IDS
+from .providers.facebook import CONDITIONS as FACEBOOK_CONDITIONS
 
 TITLE_LENGTH = {"ebay": 80, "etsy": 140, "reverb": 100, "facebook": 100, "mercari": 80,
                 "offerup": 60, "vinted": 100, "depop": 100, "poshmark": 80, "craigslist": 70}
@@ -75,10 +76,14 @@ def eligibility(item, channel):
 
 
 def preview(item, channel, defaults):
+    shipping = "Platform shipping" if channel in DIRECT else "Owner selects on marketplace"
+    if channel == Channel.FACEBOOK:
+        shipping = "Local pickup"
     return {
         "title": item.title[:TITLE_LENGTH[channel]], "body": master(item), "price": str(item.ask),
-        "category": defaults.get("category", ""), "condition_code": "",
-        "shipping": "Platform shipping" if channel in DIRECT else "Owner selects on marketplace",
+        "category": defaults.get("category", ""),
+        "condition_code": defaults.get("condition_code", "") if channel == Channel.FACEBOOK else "",
+        "shipping": shipping,
         **{key: defaults.get(key, "") for key in ("location", "location_zip", "fulfillment", "payment", "return_policy",
                                                    "shipping_profile", "processing_profile")},
         **(craigslist_defaults(item) if channel == Channel.CRAIGSLIST else {}),
@@ -98,6 +103,14 @@ def make_drafts(item, connections):
         ListingDraft(item=item, channel=channel, revision=item.revision,
                      snapshot=preview(item, channel, connections.get(channel, {}))) for channel in Channel.values if channel not in open_channels
     ])
+
+
+class FacebookListingFields(forms.Form):
+    category = forms.RegexField(r"\A[1-9][0-9]{4,31}\Z", max_length=32, required=False, label="Facebook category ID")
+    condition_code = forms.ChoiceField(choices=[("", "Choose a condition"), *FACEBOOK_CONDITIONS], required=False,
+                                      label="Facebook condition")
+    location = forms.CharField(max_length=100, required=False, label="Facebook listing location",
+                               help_text="Enter the city and state displayed in Facebook's listing composer.")
 
 
 class DraftForm(forms.Form):
@@ -148,9 +161,14 @@ class DraftForm(forms.Form):
                                                         help_text="Uses the seller’s listing location when left blank.")
             self.fields["location_zip"] = forms.RegexField(r"\A[0-9]{5}\Z", max_length=5, required=False,
                                                            label="Listing ZIP code")
+        if channel == Channel.FACEBOOK:
+            self.fields.update(deepcopy(FacebookListingFields.base_fields))
         if channel not in {*DIRECT, Channel.CRAIGSLIST, Channel.OFFERUP}:
             self.fields["shipping"] = forms.ChoiceField(choices=[("Owner selects on marketplace", "Decide at posting"),
                 ("Shipping", "Shipping"), ("Local pickup", "Local pickup"), ("Shipping or local pickup", "Either")])
+        if channel == Channel.FACEBOOK:
+            self.fields["shipping"].required = False
+            self.fields["shipping"].widget = forms.HiddenInput()
 
     def clean_location(self):
         value = self.cleaned_data["location"]
@@ -197,6 +215,8 @@ def item_marketplace_form(channel, item, data=None):
     form = DraftForm(channel, data, prefix=f"facts-{channel}", initial=item.marketplace_fields.get(channel, {}))
     for name in ("title", "body", "price"):
         del form.fields[name]
+    if channel == Channel.FACEBOOK:
+        del form.fields["shipping"]
     for field in form.fields.values():
         field.required = False
     return form

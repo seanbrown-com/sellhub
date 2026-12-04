@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}Facebook seller inventory · Sell Hub{% endblock %}
 {% block content %}
-<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<a class="back" href="{% url 'connections' %}#facebook">← Facebook Marketplace settings</a>
 <div class="page-title"><div><h1>Facebook seller inventory</h1><p class="muted">{{ account.label }}</p></div></div>
 <section class="panel flow">
   {% if permitted %}
@@ -20,6 +20,18 @@
     </article>
     {% endfor %}
     {% endif %}
+  {% endif %}
+  {% if account.facebook_seller_id %}
+  <section class="listing flow">
+    <h2>Listing categories</h2>
+    <form method="post">{% csrf_token %}<button name="action" value="categories">Load Facebook categories</button></form>
+    {% if catalog %}
+    <p><a href="{% url 'job' catalog.pk %}">Read status</a> · {{ catalog.get_state_display }}{% if catalog.message %} · {{ catalog.message }}{% endif %}</p>
+    {% if catalog.state == 'verified' %}<details><summary>Category names and IDs</summary>
+      <ul>{% for category in catalog.payload.result.categories %}<li>{{ category.label }} · <code>{{ category.id }}</code></li>{% endfor %}</ul>
+    </details>{% endif %}
+    {% endif %}
+  </section>
   {% endif %}
   {% else %}<p>Record inventory read permission in <a href="{% url 'facebook_permission' account.pk %}">Facebook permissions</a>.</p>{% endif %}
 </section>

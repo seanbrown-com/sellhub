@@ -6,8 +6,9 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from .drafts import CraigslistDetailsForm
+from .drafts import CraigslistDetailsForm, FacebookListingFields
 from .models import BrowserWorkflowAccount, Channel
+from .providers.facebook import available_for as facebook_available
 from .workflow_offerup import PrepareOfferUpForm, ReadbackLabels
 from .workflow_viewer import craigslist_browser_enabled, live_viewer_allowed, offerup_browser_enabled
 
@@ -38,6 +39,15 @@ def integration_accounts(owner):
                                                  revoked_at__isnull=True).order_by("marketplace", "label")
 
 
+def facebook_integration(owner):
+    from .workflow_facebook import publishing_account, seller_accounts
+
+    if not facebook_available(owner):
+        return None
+    accounts = list(seller_accounts(owner).order_by("label", "pk"))
+    return {"accounts": accounts, "publishing_account": publishing_account(owner)}
+
+
 def browser_integrations(owner):
     accounts = list(integration_accounts(owner).select_related("browser_session"))
     return [{"channel": channel, "label": channel.label, "enabled": enabled,
@@ -50,15 +60,18 @@ def browser_integrations(owner):
 @never_cache
 @require_http_methods(["GET", "POST"])
 def listing_setup(request, pk):
-    account = get_object_or_404(integration_accounts(request.user), pk=pk)
-    form_class = CraigslistListingSetup if account.marketplace == Channel.CRAIGSLIST else OfferUpListingSetup
+    channels = (*BROWSER_CHANNELS, Channel.FACEBOOK) if facebook_available(request.user) else BROWSER_CHANNELS
+    accounts = BrowserWorkflowAccount.objects.filter(owner=request.user, marketplace__in=channels, revoked_at__isnull=True)
+    account = get_object_or_404(accounts, pk=pk)
+    form_class = {Channel.CRAIGSLIST: CraigslistListingSetup, Channel.OFFERUP: OfferUpListingSetup,
+                  Channel.FACEBOOK: FacebookListingFields}[account.marketplace]
     saved_labels = account.offerup_form_labels
     form = form_class(request.POST if request.method == "POST" else None, initial={
         **saved_labels.get("form", {}), **saved_labels.get("readback", {}), **account.listing_defaults,
     })
     if request.method == "POST" and form.is_valid():
         with transaction.atomic():
-            account = get_object_or_404(integration_accounts(request.user).select_for_update(), pk=pk)
+            account = get_object_or_404(accounts.select_for_update(), pk=pk)
             account.listing_defaults = form.cleaned_data
             account.save(update_fields=["listing_defaults"])
         messages.success(request, "Listing setup saved.")

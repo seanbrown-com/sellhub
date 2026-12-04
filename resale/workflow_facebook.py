@@ -33,6 +33,14 @@ def seller_accounts(owner):
     return BrowserWorkflowAccount.objects.filter(owner=owner, marketplace=Channel.FACEBOOK, revoked_at__isnull=True)
 
 
+def publishing_account(owner):
+    if not available_for(owner):
+        return None
+    accounts = [account for account in seller_accounts(owner).exclude(facebook_seller_id="")
+                if permitted(account, "inventory") and permitted(account, "publish")]
+    return accounts[0] if len(accounts) == 1 else None
+
+
 def permitted(account, action):
     return bool(account and available_for(account.owner) and account.marketplace == Channel.FACEBOOK and not account.revoked_at
                 and has_attestation(account, action))
@@ -40,7 +48,7 @@ def permitted(account, action):
 
 def require_seller(account, action):
     if not permitted(account, "inventory") or not permitted(account, action) or not account.facebook_seller_id:
-        raise ProviderError("Link the Facebook seller and record inventory read and action permissions in Browser accounts.")
+        raise ProviderError("Link the Facebook seller and record permissions in Settings under Browser-based integrations.")
     return account.facebook_seller_id
 
 
@@ -57,10 +65,12 @@ def seller_inventory(request, pk):
 
     account = owned_account(request, pk)
     can_read = permitted(account, "inventory")
-    runs = account.operation_set.filter(kind=OperationKind.OWNED_INVENTORY).order_by("-created_at")
+    inventory_jobs = account.operation_set.filter(kind=OperationKind.OWNED_INVENTORY).order_by("-created_at")
+    catalogs = inventory_jobs.filter(key__startswith="facebook-catalog:")
+    runs = inventory_jobs.exclude(key__startswith="facebook-catalog:")
     if request.method == "GET":
         return render(request, "resale/facebook_seller.html", {"account": account, "permitted": can_read,
-                                                                 "latest": runs.first() if can_read else None})
+            "latest": runs.first() if can_read else None, "catalog": catalogs.first() if can_read else None})
     try:
         if not can_read:
             raise ProviderError("Record permission to read this Facebook seller inventory.")
@@ -68,11 +78,15 @@ def seller_inventory(request, pk):
             account = seller_accounts(request.user).select_for_update().get(pk=account.pk)
             if not permitted(account, "inventory"):
                 raise ProviderError("Facebook inventory permission is no longer active.")
-            if not runs.filter(state__in=IN_PROGRESS).exists():
-                enqueue(request.user, OperationKind.OWNED_INVENTORY, f"facebook-inventory:{pk}:{uuid4().hex}",
-                        browser_account=account, payload={"seller_id": account.facebook_seller_id})
+            catalog = request.POST.get("action") == "categories"
+            if catalog:
+                require_seller(account, "inventory")
+            if not inventory_jobs.filter(state__in=IN_PROGRESS).exists():
+                kind = "catalog" if catalog else "inventory"
+                enqueue(request.user, OperationKind.OWNED_INVENTORY, f"facebook-{kind}:{pk}:{uuid4().hex}",
+                        browser_account=account, payload={"seller_id": account.facebook_seller_id, "catalog": catalog})
                 notify_worker()
-                messages.info(request, "Facebook seller inventory read queued.")
+                messages.info(request, "Facebook category lookup queued." if catalog else "Facebook seller inventory read queued.")
     except ProviderError as error:
         messages.error(request, str(error))
     return redirect("facebook_inventory", pk=pk)
@@ -83,6 +97,21 @@ def inventory_read(op):
     if not account or account.owner_id != op.owner_id or not permitted(account, "inventory"):
         raise ProviderError("Facebook seller inventory permission is unavailable.")
     with Facebook() as client:
+        if op.payload.get("catalog"):
+            seller = require_seller(account, "inventory")
+            if op.payload.get("seller_id") != seller:
+                raise ProviderError("The linked Facebook seller changed before category lookup.")
+            client.owned(seller)
+            categories = client.categories()
+            with transaction.atomic():
+                _, current = locked(op.pk)
+                assert_lease(current, op)
+                account = BrowserWorkflowAccount.objects.select_for_update().get(pk=account.pk, owner_id=op.owner_id)
+                if require_seller(account, "inventory") != seller:
+                    raise ProviderError("The linked Facebook seller changed during category lookup.")
+                finish(op, OperationState.VERIFIED, "Facebook returned the listing category catalog.",
+                       result={"categories": categories})
+            return
         rows = client.inventory()
         anchor = next(iter(rows), None)
         if not anchor:
@@ -121,6 +150,25 @@ def approved_copy(item, draft):
             "category_id": identifier(data.get("category")), "delivery_types": ["IN_PERSON"]}
 
 
+def queue_publication(item, draft, account, condition, location):
+    """Call with the inventory item and selected seller locked."""
+    seller = require_seller(account, "publish")
+    if account.owner_id != item.owner_id or draft.item_id != item.pk or draft.channel != Channel.FACEBOOK:
+        raise ProviderError("Review the Facebook seller and listing before publishing.")
+    copy = approved_copy(item, draft)
+    if condition not in dict(CONDITIONS) or not location:
+        raise ProviderError("Choose the Facebook condition and confirm the listing location.")
+    if Listing.objects.filter(draft=draft).exists() or item.listings.filter(channel=Channel.FACEBOOK).exclude(
+        state__in=Listing.CLOSED,
+    ).exists():
+        raise ProviderError("This item already has a Facebook listing or a publication attempt.")
+    listing = Listing.objects.create(item=item, draft=draft, channel=Channel.FACEBOOK, browser_account=account,
+                                     state=ListingState.PUBLISHING, price=amount(copy["price"]))
+    enqueue(item.owner, OperationKind.PUBLISH, f"publish:{listing.pk}", item=item, listing=listing, browser_account=account,
+            payload={"seller_id": seller, "condition": condition, "location": location})
+    refresh_item(item)
+
+
 @never_cache
 @require_http_methods(["GET", "POST"])
 def draft_page(request, pk):
@@ -137,19 +185,8 @@ def draft_page(request, pk):
             with transaction.atomic():
                 item = Item.objects.select_for_update().get(pk=draft.item_id)
                 account = seller_accounts(request.user).select_for_update().get(pk=form.cleaned_data["account"].pk)
-                seller = require_seller(account, "publish")
                 draft.refresh_from_db()
-                copy = approved_copy(item, draft)
-                if Listing.objects.filter(draft=draft).exists() or item.listings.filter(channel=Channel.FACEBOOK).exclude(
-                    state__in=Listing.CLOSED,
-                ).exists():
-                    raise ProviderError("This item already has a Facebook listing or a publication attempt.")
-                listing = Listing.objects.create(item=item, draft=draft, channel=Channel.FACEBOOK, browser_account=account,
-                                                 state=ListingState.PUBLISHING, price=amount(copy["price"]))
-                enqueue(request.user, OperationKind.PUBLISH, f"publish:{listing.pk}", item=item, listing=listing,
-                        browser_account=account, payload={"seller_id": seller, "condition": form.cleaned_data["condition"],
-                                                         "location": form.cleaned_data["location"]})
-                refresh_item(item)
+                queue_publication(item, draft, account, form.cleaned_data["condition"], form.cleaned_data["location"])
                 notify_worker()
             return redirect("detail", item_id=item.pk)
         except (ProviderError, IntegrityError) as error:

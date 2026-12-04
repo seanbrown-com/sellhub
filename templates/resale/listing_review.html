@@ -28,10 +28,23 @@
             {% csrf_token %}<button type="submit">Refresh preview</button>
           </form>
         </div>
+      {% elif entry.channel == 'facebook' %}
+        <p><strong>{{ draft.snapshot.title }}</strong> · {{ entry.condition_label }} · {{ draft.snapshot.location }}</p>
+        <p>{{ draft.snapshot.body|linebreaksbr }}</p>
+        <p>Local pickup · Category {{ draft.snapshot.category }}</p>
+        <div class="photo-grid">
+          {% for photo_id in draft.snapshot.photo_ids %}
+          <figure><a href="{% url 'photo' photo_id %}" target="_blank" rel="noopener"><img src="{% url 'photo' photo_id %}" alt="Listing photo {{ forloop.counter }}" loading="lazy"></a>
+            {% if forloop.first %}<figcaption>Cover photo</figcaption>{% endif %}</figure>
+          {% endfor %}
+        </div>
+        <div><a class="button" href="https://www.facebook.com/marketplace/you/selling" target="_blank" rel="noopener">Facebook Selling</a></div>
+        <label class="check"><input type="checkbox" name="confirm_facebook" value="yes" form="publish-review" required>
+          I checked the pickup location and USD currency in Facebook.</label>
       {% else %}<p>{{ draft.snapshot.title }} · API publication</p>{% endif %}
     </article>
     {% endfor %}
-    <form method="post" action="{% url 'publish_review' item.pk %}">
+    <form method="post" action="{% url 'publish_review' item.pk %}" id="publish-review">
       {% csrf_token %}<button type="submit" class="primary" data-publish-review {% if not ready %}disabled{% endif %}>Publish</button>
     </form>
   </dialog>

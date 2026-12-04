@@ -138,6 +138,27 @@ class Facebook:
             raise ProviderError("The Facebook seller in the OpenTabs browser differs from the linked seller.")
         return rows, detail
 
+    def categories(self):
+        if self.tab is None:
+            self._select_tab()
+        result = self._tool("list_categories", {})
+        groups = result.get("categories") if isinstance(result, dict) else None
+        if not isinstance(groups, list) or not groups or len(groups) > 100:
+            raise ProviderError("OpenTabs did not return a usable Facebook category catalog.")
+        rows = []
+        for group in groups:
+            children = group.get("subcategories") if isinstance(group, dict) else None
+            label = group.get("name") if isinstance(group, dict) else None
+            if not isinstance(label, str) or not label.strip() or not isinstance(children, list) or len(children) > 100:
+                raise ProviderError("OpenTabs returned an invalid Facebook category group.")
+            for category in children or [group]:
+                if not isinstance(category, dict) or not isinstance(category.get("name"), str) or not category["name"].strip():
+                    raise ProviderError("OpenTabs returned an invalid Facebook category.")
+                name = category["name"].strip()
+                rows.append({"id": identifier(category.get("id")),
+                             "label": (f"{label.strip()} / {name}" if children else name)[:200]})
+        return rows
+
     @sensitive_variables("payload")
     def create(self, payload):
         result = self._tool("create_listing", payload, timeout=110)

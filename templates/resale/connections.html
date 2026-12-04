@@ -74,7 +74,35 @@
         <label>Account label <input name="label" maxlength="100" required></label><button>Add seller account</button>
       </form>
     </section>
-  {% endfor %}</div>
+  {% endfor %}
+    <section class="panel flow" id="facebook">
+      <div><h3>Facebook Marketplace</h3><p class="muted">OpenTabs</p></div>
+      {% if facebook_integration %}
+      {% for account in facebook_integration.accounts %}
+      <article class="listing flow">
+        <div><strong>{{ account.label }}</strong> · {% if account.facebook_seller_id %}Seller linked{% else %}Seller verification required{% endif %}</div>
+        <div class="inline">
+          <a href="{% url 'facebook_permission' account.pk %}">Permissions</a>
+          <a href="{% url 'facebook_inventory' account.pk %}">Inventory</a>
+          <a href="{% url 'browser_listing_setup' account.pk %}">Listing Setup</a>
+          <a href="https://www.facebook.com/marketplace/you/selling" target="_blank" rel="noopener">Facebook Selling</a>
+        </div>
+        <form method="post" action="{% url 'revoke_browser_account' account.pk %}">
+          {% csrf_token %}<input type="hidden" name="settings" value="1"><button>Revoke account</button>
+        </form>
+      </article>
+      {% endfor %}
+      {% if not facebook_integration.publishing_account %}<p>Link one seller with inventory and publishing permission to enable posting.</p>{% endif %}
+      <form class="inline" method="post" action="{% url 'add_browser_account' %}">
+        {% csrf_token %}<input type="hidden" name="settings" value="1"><input type="hidden" name="marketplace" value="facebook">
+        <label>Account label <input name="label" maxlength="100" required></label><button>Add seller account</button>
+      </form>
+      {% else %}
+      <p>Configure the private OpenTabs bridge on your deployment to connect a Facebook seller.</p>
+      <p><a href="https://github.com/nikhilweee/opentabs-plugin-facebook-marketplace" target="_blank" rel="noopener">OpenTabs plugin setup</a></p>
+      {% endif %}
+    </section>
+  </div>
 </section>
 <section id="pending-integrations" class="flow"><h2>Pending integrations</h2>
   <div class="panel flow">

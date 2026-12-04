@@ -42,6 +42,10 @@ class OpenTabsFixture:
                 result = {"listings": [self.row(remote_id) for remote_id in ids]}
             elif name.endswith("__get_listing"):
                 result = {"listing": self.row(args["listing_id"])}
+            elif name.endswith("__list_categories"):
+                result = {"categories": [{"id": "135790", "name": "Electronics",
+                                          "subcategories": [{"id": "246810", "name": "Computer Parts"}]}],
+                          "virtual_categories": []}
             elif name.endswith("__create_listing"):
                 assert args["category_id"] == "246810"
                 assert args["delivery_types"] == ["IN_PERSON"]
@@ -118,6 +122,46 @@ def queue_publication(owner_client, item, account):
     assert owner_client.post(endpoint, params).status_code == 302
     owner_client.post(endpoint, params)
     return Operation.objects.get(item=item, kind=OperationKind.PUBLISH)
+
+
+@pytest.mark.django_db
+def test_facebook_runs_from_settings_and_selected_listing_review(owner_client, priced, linked_seller, bridge):
+    inventory = reverse("facebook_inventory", args=[linked_seller.pk])
+    setup = reverse("browser_listing_setup", args=[linked_seller.pk])
+    settings_page = owner_client.get(reverse("connections")).content
+    assert inventory.encode() in settings_page and setup.encode() in settings_page
+    owner_client.post(inventory, {"action": "categories"})
+    catalog = linked_seller.operation_set.get(key__startswith="facebook-catalog:")
+    run_operation.run(str(catalog.pk))
+    assert b"Electronics / Computer Parts" in owner_client.get(inventory).content
+    defaults = {"category": "246810", "condition_code": "USED_GOOD", "location": "Auburn, WA"}
+    assert owner_client.post(setup, defaults).url == setup
+    item_args = [priced.pk]
+    assert b"Select Facebook Marketplace" in owner_client.get(reverse("detail", args=item_args)).content
+    editor = reverse("edit_listing_preview", args=[priced.pk, "facebook"])
+    edit = {"title": "Approved item", "body": "Approved description", "price": "150", **defaults}
+    owner_client.post(editor, {f"facebook-{name}": value for name, value in edit.items()})
+    review = reverse("listing_review", args=item_args)
+    assert owner_client.post(reverse("preview_selected", args=item_args), {"marketplace": "facebook"}).url == review
+    popup = owner_client.get(review).content
+    assert b"Auburn, WA" in popup and b"confirm_facebook" in popup and b"listing-review/facebook/image/" not in popup
+    publish = reverse("publish_review", args=item_args)
+    assert owner_client.post(publish).url == review
+    assert not Listing.objects.filter(item=priced).exists()
+    assert owner_client.post(publish, {"confirm_facebook": "yes"}).url == reverse("dashboard")
+    job = Operation.objects.get(item=priced, kind=OperationKind.PUBLISH)
+    assert job.payload == {"seller_id": SELLER, "condition": "USED_GOOD", "location": "Auburn, WA"}
+    assert not bridge.created
+    run_operation.run(str(job.pk))
+    listing = Listing.objects.get(item=priced, channel="facebook")
+    assert listing.state == ListingState.PENDING
+    assert b'aria-label="Active marketplaces"' not in owner_client.get(reverse("dashboard")).content
+    owner_client.post(reverse("facebook_listing", args=[listing.pk]), {
+        "account": linked_seller.pk, "url": ITEM_URL.format(NEW), "confirm": "on", "action": "confirm",
+    })
+    listing.refresh_from_db()
+    assert listing.state == ListingState.ACTIVE
+    assert b'aria-label="Active marketplaces"' in owner_client.get(reverse("dashboard")).content
 
 
 @pytest.mark.django_db
