@@ -1,13 +1,13 @@
 {% extends 'base.html' %}
-{% block title %}OfferUp permissions · Sell Hub{% endblock %}
+{% block title %}{{ account.get_marketplace_display }} permissions · Sell Hub{% endblock %}
 {% block content %}
 <a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
-<div class="page-title"><div><h1>OfferUp permissions</h1><p class="muted">{{ account.label }}</p></div></div>
+<div class="page-title"><div><h1>{{ account.get_marketplace_display }} permissions</h1><p class="muted">{{ account.label }}</p></div></div>
 <div class="settings-grid">
   <section class="panel">
     <h2>Record your attestation</h2>
-    <p>Record the actions covered by OfferUp’s permission for this account.</p>
-    <form method="post" action="{% url 'save_offerup_permission' account.pk %}" class="flow">
+    <p>Record the actions covered by {{ account.get_marketplace_display }}’s permission for this account.</p>
+    <form method="post" action="{% url save_permission account.pk %}" class="flow">
       {% csrf_token %}{{ form.as_p }}
       <div><button class="primary">Save attestation</button></div>
     </form>
@@ -18,7 +18,7 @@
       <p>{% if review.granted %}{{ review.get_action_display }} granted{% else %}{{ review.get_action_display }} withdrawn{% endif %} · {{ review.recorded_at|date:"M j, Y H:i" }}{% if review.expires_on %} · Expires {{ review.expires_on|date:"M j, Y" }}{% endif %}</p>
     {% empty %}<p>No actions have been recorded.</p>{% endfor %}
     {% if reviews %}
-      <form method="post" action="{% url 'save_offerup_permission' account.pk %}">
+      <form method="post" action="{% url save_permission account.pk %}">
         {% csrf_token %}<label for="withdraw-action">Action to withdraw</label> <select id="withdraw-action" name="action">{% for value, label in form.action.field.choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select> <button name="decision" value="withdraw">Withdraw attestation</button>
       </form>
     {% endif %}

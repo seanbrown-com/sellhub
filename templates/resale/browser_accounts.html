@@ -23,11 +23,14 @@
         <a href="{% url 'offerup_seller_inventory' account.pk %}">Seller inventory</a> ·
         <a href="{% url 'offerup_inbox' account.pk %}">OfferUp inbox setup</a></p>
       {% endif %}
+      {% if account.marketplace == "craigslist" and not account.revoked_at and craigslist_browser_enabled %}
+      <p><a href="{% url 'craigslist_permission' account.pk %}">Craigslist permissions</a></p>
+      {% endif %}
       {% if live_viewer %}
       {% if account.browser_session.remote_identity and account.browser_session.expires_at > now %}
-      <p>OfferUp session verified · Expires {{ account.browser_session.expires_at|date:"M j, Y H:i" }}</p>
+      <p>{{ account.get_marketplace_display }} session verified · Expires {{ account.browser_session.expires_at|date:"M j, Y H:i" }}</p>
       {% endif %}
-      <p><a class="button" href="{% url 'interactive_viewer' account.pk %}">Interactive OfferUp browser</a></p>
+      <p><a class="button" href="{% url 'interactive_viewer' account.pk %}">Interactive {{ account.get_marketplace_display }} browser</a></p>
       {% endif %}
       {% if "connect" in allowed_actions %}
       {% if account.browser_session.expires_at > now %}

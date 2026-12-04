@@ -24,6 +24,10 @@
             <p><a class="button" href="{% url 'offerup_draft' card.draft.id %}">Prepare in the OfferUp browser</a></p>
             {% endif %}
           {% endif %}
+          {% if card.key == 'craigslist' and craigslist_browser_enabled %}
+            {% if card.draft.listing %}<p><a href="#listing-progress">View tracked Craigslist listing</a></p>
+            {% else %}<p><a class="button" href="{% url 'craigslist_draft' card.draft.id %}">Prepare in the Craigslist browser</a></p>{% endif %}
+          {% endif %}
           {% endif %}
         {% elif card.form and not item.frozen %}
           <details>

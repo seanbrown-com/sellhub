@@ -16,6 +16,8 @@ def capabilities(account):
     if account.marketplace != BrowserWorkflowAccount.DEMO:
         if account.marketplace == Channel.OFFERUP and has_attestation(account, "publish"):
             return "Publishing permission attested · Pilot pending", frozenset()
+        if account.marketplace == Channel.CRAIGSLIST and any(has_attestation(account, action) for action in ("publish", "end")):
+            return "Craigslist permission recorded", frozenset()
         return "Permission review required", frozenset()
     if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
         return "Local demo disabled", frozenset()

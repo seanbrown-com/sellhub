@@ -1,0 +1,185 @@
+from base64 import b64encode
+from decimal import Decimal, InvalidOperation
+
+from deploy.viewer_policy import craigslist_listing
+from django import forms
+from django.contrib import messages
+from django.db import IntegrityError, transaction
+from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_variables
+from django.views.decorators.http import require_POST
+
+from .inventory import audit
+from .models import BrowserWorkflowAccount, Channel, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
+from .operations import end_job, refresh_item
+from .photo_manifest import file_payloads
+from .providers.base import ProviderError
+from .workflow_viewer import ViewerError, craigslist_browser_enabled, craigslist_viewer_allowed, viewer_request
+
+
+class PublicListingForm(forms.Form):
+    url = forms.URLField(label="Public Craigslist listing URL", max_length=800, assume_scheme="https")
+
+
+def approved_draft(request, pk):
+    if not craigslist_browser_enabled():
+        raise Http404
+    return get_object_or_404(ListingDraft.objects.select_related("item"), pk=pk, item__owner=request.user,
+                            channel=Channel.CRAIGSLIST, approved_at__isnull=False, listing__isnull=True)
+
+
+def active_seller(request, action, *, lock=False):
+    current = request.session.get("browser_viewer", {})
+    accounts = BrowserWorkflowAccount.objects.select_for_update() if lock else BrowserWorkflowAccount.objects
+    account = accounts.filter(pk=current.get("account"), owner=request.user, marketplace=Channel.CRAIGSLIST).first()
+    saved = getattr(account, "browser_session", None)
+    if (not account or not craigslist_viewer_allowed(account, action) or not saved or not current.get("id")
+            or saved.expires_at <= timezone.now() or not account.craigslist_identity
+            or saved.remote_identity != account.craigslist_identity or current.get("profile") != saved.remote_identity):
+        raise ProviderError("Open the Craigslist viewer and verify the seller session with permission for this action.")
+    return account, current["id"]
+
+
+def approved_values(draft, *, reconcile=False):
+    item = draft.item
+    values = draft.snapshot
+    try:
+        price = Decimal(values["price"])
+    except (InvalidOperation, KeyError, TypeError):
+        raise ProviderError("Review the approved Craigslist price again.") from None
+    sold = reconcile and item.status in {ItemStatus.SOLD_PENDING, ItemStatus.SOLD_CLOSED}
+    if (not draft.approved_at or not item.approved_at or (item.frozen and not sold) or draft.revision != item.revision
+            or not item.floor or not price.is_finite() or price < item.floor
+            or item.listings.filter(channel=Channel.CRAIGSLIST).exclude(state__in=Listing.CLOSED).exists()):
+        raise ProviderError("Review the current Craigslist draft and check whether an open listing already exists.")
+    price_text = f"{price:.0f}" if price == price.to_integral_value() else f"{price:.2f}"
+    return {"title": values["title"], "description": values["body"].replace("\r\n", "\n"), "price": price_text}
+
+
+@never_cache
+def craigslist_draft(request, pk):
+    draft = approved_draft(request, pk)
+    try:
+        account, _ = active_seller(request, "publish")
+    except ProviderError:
+        account = None
+    return render(request, "resale/craigslist_draft.html", {
+        "draft": draft, "item": draft.item, "account": account, "url_form": PublicListingForm(),
+        "photo_choices": enumerate(draft.snapshot.get("photo_ids", []), 1),
+    })
+
+
+@require_POST
+@never_cache
+@sensitive_variables("payload", "photos")
+def craigslist_prepare(request, pk):
+    draft = approved_draft(request, pk)
+    try:
+        _, key = active_seller(request, "publish")
+        values = approved_values(draft)
+        if request.POST.get("action") == "fill":
+            viewer_request(key, "clfill", {"values": values})
+            messages.success(request, "Approved title, description, and price filled. Check location and continue in Craigslist.")
+        elif request.POST.get("action") == "photos":
+            manifest = draft.snapshot.get("photo_manifest")
+            if not manifest:
+                raise ProviderError("Approve the current Craigslist photo selection first.")
+            photos = file_payloads(draft.item, draft.snapshot["photo_ids"], manifest)
+            selection = request.POST.get("photo", "")
+            if selection:
+                if selection not in {str(index) for index in range(1, len(photos) + 1)}:
+                    raise ProviderError("Choose one of the approved photos.")
+                photos = [photos[int(selection) - 1]]
+            payload = [{"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos]
+            viewer_request(key, "clphotos", {"photos": payload})
+            messages.info(request, "Files passed to Craigslist. Check that the uploads finish and the cover is first before continuing.")
+        else:
+            raise ProviderError("Choose Fill approved fields or Add approved photos.")
+    except (ProviderError, ViewerError) as error:
+        messages.error(request, str(error))
+    return redirect("craigslist_draft", pk=pk)
+
+
+@require_POST
+@never_cache
+def craigslist_register(request, pk):
+    draft = approved_draft(request, pk)
+    form = PublicListingForm(request.POST)
+    target = craigslist_listing(form.cleaned_data["url"]) if form.is_valid() else None
+    if not target:
+        messages.error(request, "Enter the full public Craigslist listing URL from your seller dashboard.")
+        return redirect("craigslist_draft", pk=pk)
+    remote_id, url = target
+    try:
+        account, key = active_seller(request, "publish")
+        values = approved_values(draft, reconcile=True)
+        observed = viewer_request(key, "clverify", {"url": url, "title": values["title"], "price": values["price"]})
+        if observed != {"remote_id": remote_id, "url": url, "state": "active"}:
+            raise ProviderError("Sell Hub could not verify the exact public Craigslist listing.")
+        with transaction.atomic():
+            item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
+            current_account, _ = active_seller(request, "publish", lock=True)
+            draft.refresh_from_db()
+            draft.item = item
+            if current_account.pk != account.pk or approved_values(draft, reconcile=True) != values:
+                raise ProviderError("The approved draft or connected Craigslist account changed during verification.")
+            listing = Listing.objects.create(
+                item=item, channel=Channel.CRAIGSLIST, draft=draft, browser_account=account, price=Decimal(values["price"]),
+                remote_id=remote_id, url=url, state=ListingState.ACTIVE, observed_state=ListingState.ACTIVE,
+                verification_source="marketplace", last_verified_at=timezone.now(),
+            )
+            if item.status in {ItemStatus.SOLD_PENDING, ItemStatus.SOLD_CLOSED}:
+                end_job(item, listing, item.sales.filter(canceled_at__isnull=True).first())
+            audit(item, "Craigslist publication verified", actor=request.user, source="marketplace", remote_id=remote_id)
+            refresh_item(item)
+        messages.success(request, "Craigslist publication verified and tracked.")
+        return redirect("detail", item_id=item.pk)
+    except (ProviderError, ViewerError) as error:
+        messages.error(request, str(error))
+    except IntegrityError:
+        messages.error(request, "That Craigslist listing is already tracked.")
+    return redirect("craigslist_draft", pk=pk)
+
+
+@require_POST
+@never_cache
+def craigslist_end(request, pk):
+    if not craigslist_browser_enabled():
+        raise Http404
+    listing = get_object_or_404(Listing, pk=pk, item__owner=request.user, channel=Channel.CRAIGSLIST,
+                                browser_account__isnull=False)
+    try:
+        account, key = active_seller(request, "end")
+        version = listing.version
+        url, remote_id = listing.url, listing.remote_id
+        if listing.browser_account_id != account.pk:
+            raise ProviderError("Resume the Craigslist seller account linked to this listing.")
+        observed = viewer_request(key, "clended", {"url": url})
+        if observed != {"remote_id": remote_id, "url": url, "state": "ended"}:
+            raise ProviderError("Craigslist did not confirm removal of this exact listing.")
+        with transaction.atomic():
+            item = Item.objects.select_for_update().get(pk=listing.item_id, owner=request.user)
+            current_account, _ = active_seller(request, "end", lock=True)
+            listing = Listing.objects.select_for_update().get(pk=listing.pk)
+            if (listing.browser_account_id != current_account.pk or listing.version != version
+                    or (listing.url, listing.remote_id) != (url, remote_id)):
+                raise ProviderError("The tracked Craigslist listing changed during verification. Reload and check again.")
+            if listing.state not in Listing.CLOSED:
+                listing.state = listing.observed_state = ListingState.ENDED
+                listing.verification_source = "marketplace"
+                listing.last_verified_at = timezone.now()
+                listing.last_error = ""
+                listing.version += 1
+                listing.save()
+                listing.operations.filter(kind=OperationKind.END).update(
+                    state=OperationState.VERIFIED, next_at=None, message="Craigslist confirmed removal.",
+                )
+                audit(item, "Craigslist removal verified", actor=request.user, source="marketplace", remote_id=remote_id)
+                refresh_item(item)
+        messages.success(request, "Craigslist confirmed that the listing is unavailable.")
+    except (ProviderError, ViewerError) as error:
+        messages.error(request, str(error))
+    return redirect("detail", item_id=listing.item_id)

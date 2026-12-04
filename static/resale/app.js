@@ -156,7 +156,7 @@ if (browserControl) {
       if (controller.signal.aborted) return;
       if (response.redirected || response.status === 403 || response.status === 404) {
         refreshPaused = true;
-        if (status.hidden) report("Reopen the OfferUp viewer to resume the preview.");
+        if (status.hidden) report("Reopen the viewer to resume the preview.");
       } else if (response.status === 409) {
         const result = await response.json();
         if (!controller.signal.aborted && result.code !== "viewer_unavailable") {

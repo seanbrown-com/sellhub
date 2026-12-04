@@ -1,11 +1,12 @@
-"""HTTPS-only forward proxy for the private OfferUp viewer."""
+"""HTTPS-only forward proxy for a private marketplace viewer."""
 import ipaddress
+import os
 import re
 import select
 import socket
 import socketserver
 
-from .viewer_policy import offerup_host, offerup_upload_host
+from .viewer_policy import craigslist_host, offerup_host, offerup_upload_host
 
 
 def public_addresses(host):
@@ -13,7 +14,7 @@ def public_addresses(host):
     for family, _, _, _, address in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
         ip = ipaddress.ip_address(address[0])
         if not ip.is_global or ip.is_multicast or getattr(ip, "ipv4_mapped", None):
-            raise OSError("Non-public OfferUp destination.")
+            raise OSError("Non-public marketplace destination.")
         addresses.append((family, address))
     return addresses
 
@@ -21,11 +22,18 @@ def public_addresses(host):
 class Relay(socketserver.StreamRequestHandler):
     timeout = 8
 
+    @staticmethod
+    def allows(host):
+        marketplace = os.getenv("SELLHUB_VIEWER_MARKETPLACE", "offerup")
+        if marketplace == "craigslist":
+            return craigslist_host(host)
+        return marketplace == "offerup" and bool(host) and (offerup_host(host) or host == offerup_upload_host())
+
     def handle(self):
         line = self.rfile.readline(4096)
         match = re.fullmatch(rb"CONNECT ([a-z0-9.-]{1,253}):443 HTTP/1\.[01]\r\n", line)
         host = match[1].decode() if match else ""
-        if not host or (not offerup_host(host) and host != offerup_upload_host()):
+        if not self.allows(host):
             self.connection.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
             return
         for _ in range(24):

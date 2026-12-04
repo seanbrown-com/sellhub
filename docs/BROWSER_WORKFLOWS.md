@@ -106,6 +106,34 @@ The private viewer uses short-lived browser contexts. Clicks and keystrokes trav
 
 Direct reads use the encrypted seller session even when the interactive viewer is closed. The saved state expires after two hours. Local fixtures cover the direct and browser paths. Credentialed checks for the direct routes are on the [release checklist](RELEASE_CHECKLIST.md). Inbox permission is independent of publishing permission.
 
+## Craigslist seller browser
+
+### Enable it on a Compose deployment
+
+First upgrade to the release containing the Craigslist overlay using the current `.env`. The upgrader reads your Compose files before switching revisions and runs the database migration after switching.
+
+```bash
+cd /opt/sellhub
+./deploy/upgrade.sh main
+```
+
+Then append `:deploy/compose.craigslist.yaml` to `COMPOSE_FILE` in `.env`. Keep `deploy/compose.viewer.yaml` in the list before it. Installations using the OfferUp viewer can reuse their existing `SELLHUB_BROWSER_VIEWER_KEY`. If enabling the viewer for the first time, add `deploy/compose.viewer.yaml` and generate the key with `openssl rand -hex 32`. The Craigslist relay allows first-party Craigslist HTTPS traffic through a private network. It publishes no ports.
+
+```bash
+docker compose --env-file .env up -d --build --wait
+docker compose --env-file .env ps browser-viewer craigslist-egress
+```
+
+### Connect and post
+
+1. Open **Marketplace workflows → Browser accounts**, add a Craigslist account, and open **Craigslist permissions**. Record the actions covered by your grant. **Prepare and verify listings** and **Verify listing removal** are separate actions.
+2. Open **Interactive Craigslist browser** and enter the email of that seller account. Sign in inside the viewer and choose **Verify and save session**. Sell Hub checks the email shown on the signed-in dashboard, binds that seller to the browser account, and encrypts the saved session. After resuming a session, verify it again. [Craigslist account login](https://www.craigslist.org/about/help/account/login/)
+3. Prepare a Craigslist preview for an item and enter the category and local market. Save it, select the preview, and click **Publish selected** to approve the copy and photo selection. Open **Prepare in the Craigslist browser**.
+4. In the viewer, start a post from your Craigslist account. Choose the local area and category. Open the posting details page, then click **Fill approved fields** in Sell Hub. Continue through the map in the viewer. On the images page, click **Add approved photos** in Sell Hub. If the page accepts one file at a time, select each photo in order. Check the thumbnails and cover, then complete the review, publication, and any verification prompts in Craigslist. [Craigslist posting instructions](https://www.craigslist.org/about/help/posting/create) · [Craigslist images](https://www.craigslist.org/about/help/posting/features/images)
+5. Paste the live item link from the Craigslist dashboard into **Verify published listing**. Sell Hub requires the exact URL on that seller’s dashboard and the approved title and price on the public page. Leave the listing unregistered until both checks pass. [Craigslist posting history](https://www.craigslist.org/about/help/account/features/posting-history)
+
+For removal, open the seller browser from the tracked listing, remove the exact post in the Craigslist account, and click **Verify Craigslist removal**. Only an explicit Craigslist unavailability notice for that listing clears the sale cleanup as marketplace-verified. The existing owner confirmation remains available when automated verification is inconclusive. Buyer replies are handled in email. [Craigslist removal instructions](https://www.craigslist.org/about/help/posting/modify/delete)
+
 ## Verification
 
 Migrations `0008_browser_workflow_dry_runs` through `0019_remember_offerup_form_labels` cover the demo builder, workflow activation, viewer identities, OfferUp listing verification and browser inbox. The PostgreSQL and Chromium regression suite passed 80 tests. Disposable Compose runs verified recording, replay, isolated browser networking, and demo publication and ending with approved inventory and its photo. The latest run also verified OfferUp attestation with live browser actions gated. Proxmox guest and live OfferUp verification are pending.

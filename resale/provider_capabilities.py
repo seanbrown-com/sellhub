@@ -7,6 +7,7 @@ from .marketplace_config import has_matching_application
 from .models import Channel, SellerEnvironment
 from .providers.base import ProviderError
 from .workflow_capabilities import has_attestation
+from .workflow_viewer import craigslist_browser_enabled, craigslist_viewer_allowed
 
 
 OWNED_SCOPES = {Channel.REVERB: "read_listings", Channel.ETSY: "listings_r"}
@@ -70,6 +71,16 @@ def capability_rows(owner_id, connections, browsers):
                                               (*actions, "Unavailable", "Unavailable",
                                                "Permission recorded" if has_attestation(account, "inbox") else
                                                "Permission required", "Unavailable"),
+                                              "Fixture tested · credentialed acceptance pending")
+        elif channel == Channel.CRAIGSLIST and registered and craigslist_browser_enabled():
+            for account in registered:
+                publish = craigslist_viewer_allowed(account, "publish")
+                end = craigslist_viewer_allowed(account, "end")
+                yield MarketplaceCapabilities(channel.label, "Assisted Playwright", account.label, "US",
+                                              ("Fill and verify" if publish else "Permission required", "Seller dashboard",
+                                               "Verify publication" if publish else "Owner checks",
+                                               "Verify removal" if end else "Owner confirms",
+                                               "Unavailable", "Unavailable", "Email", "Email"),
                                               "Fixture tested · credentialed acceptance pending")
         else:
             yield MarketplaceCapabilities(channel.label, "Assisted", "", "",

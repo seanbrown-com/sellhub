@@ -7,7 +7,7 @@
       <strong>{{ listing.get_channel_display }}</strong><span class="pill {{ listing.state }}">{{ listing.get_state_display }}</span>
     </div>
     {% if listing.url %}<a href="{{ listing.url }}" target="_blank" rel="noreferrer">Open marketplace listing ↗</a>{% elif listing.manage_url and listing.state != "canceled" %}<a href="{{ listing.manage_url }}" target="_blank" rel="noreferrer">Open marketplace dashboard ↗</a>{% endif %}
-    {% if listing.browser_account_id %}<p><a href="{% url 'offerup_listing' listing.pk %}">Verify in OfferUp browser</a></p>{% endif %}
+    {% if listing.browser_account_id and listing.channel == 'offerup' %}<p><a href="{% url 'offerup_listing' listing.pk %}">Verify in OfferUp browser</a></p>{% endif %}
     {% if listing.connection %}<small>{{ listing.connection.environment|capfirst }} · {{ listing.connection.account }}</small>{% endif %}
     {% if listing.last_verified_at %}<small>{{ listing.last_verified_at|date:"M j, H:i T" }} · {% if listing.verification_source == 'owner' %}Owner reported{% else %}Marketplace read-back{% endif %} · {{ listing.get_observed_state_display }}</small>{% endif %}
     {% if listing.last_error %}<p class="muted">{{ listing.last_error }}</p>{% endif %}
@@ -21,6 +21,12 @@
     <form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="flow">{% csrf_token %}
       <label class="check"><input type="checkbox" name="confirm" value="yes" required> I checked the marketplace and it’s unavailable to buyers.</label>
       <div><button name="action" value="confirm">Confirm ended</button></div>
+    </form>
+    {% endif %}
+    {% if craigslist_browser_enabled and listing.channel == 'craigslist' and listing.browser_account_id and listing.state not in listing.CLOSED %}
+    <form method="post" action="{% url 'craigslist_end' listing.pk %}" class="inline">
+      {% csrf_token %}<a href="{% url 'interactive_viewer' listing.browser_account_id %}" target="_blank" rel="noopener">Open Craigslist browser</a>
+      <button>Verify Craigslist removal</button>
     </form>
     {% endif %}
   </article>

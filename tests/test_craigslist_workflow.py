@@ -1,0 +1,171 @@
+import asyncio
+import os
+
+import pytest
+from django.urls import reverse
+
+from deploy.browser_egress import Relay
+from deploy.craigslist_page import CraigslistPageError, seller_fingerprint
+from deploy.viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing
+from resale.models import BrowserWorkflowAccount, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
+from resale.workflow_viewer import ViewerError
+from tests.test_workflow import priced, reviewed
+
+
+EMAIL = "seller@example.test"
+IDENTITY = seller_fingerprint(EMAIL)
+PUBLIC = "https://seattle.craigslist.org/see/ele/d/auburn-approved-item/1234567890.html"
+REMOTE = "1234567890"
+
+
+def test_craigslist_relay_and_listing_boundaries(monkeypatch):
+    monkeypatch.setenv("SELLHUB_VIEWER_MARKETPLACE", "craigslist")
+    assert Relay.allows("accounts.craigslist.org")
+    assert Relay.allows("images.craigslist.org")
+    assert not Relay.allows("offerup.com")
+    assert not Relay.allows("craigslist.org.example.test")
+    assert craigslist_listing(PUBLIC + "?updated=1#top") == (REMOTE, PUBLIC)
+    for candidate in (PUBLIC.replace("seattle", "post"), PUBLIC.replace("https:", "http:"),
+                      PUBLIC.replace(".org/", ".org.example.test/"), "https://accounts.craigslist.org/login/home"):
+        assert craigslist_listing(candidate) is None
+
+
+def test_craigslist_viewer_commands_against_local_browser_fixture():
+    api = pytest.importorskip("playwright.async_api")
+    from deploy.browser_viewer import Viewer
+
+    async def exercise():
+        async with api.async_playwright() as playwright:
+            browser = await playwright.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            context = await browser.new_context(offline=True)
+            page = await context.new_page()
+            viewer = Viewer(context, page, "", "", IDENTITY)
+            seller = EMAIL
+            linked_url = PUBLIC
+            details_page = "https://post.craigslist.org/example/details"
+            photos_page = "https://post.craigslist.org/example/images"
+            form = '<input id="PostingTitle"><textarea id="PostingBody"></textarea><input id="price">'
+            image_form = '<input type="file" multiple hidden>'
+            active = '<h1 class="postingtitle"><span id="titletextonly">Approved item</span> <span class="price">$150</span></h1>'
+            status, listing = 200, active
+
+            async def fixture(route):
+                url = route.request.url
+                if url == CRAIGSLIST_ACCOUNT:
+                    body = f'<header>{seller}<a href="/logout">log out</a></header><a href="{linked_url}">Approved item</a>'
+                else:
+                    body = {details_page: form, photos_page: image_form, PUBLIC: listing}.get(url, "")
+                await route.fulfill(status=status if url == PUBLIC else 200, content_type="text/html", body=body)
+
+            await context.route("**/*", fixture)
+            await page.goto(details_page)
+            values = {"title": "Approved item", "description": "Approved description", "price": "150"}
+            with pytest.raises(CraigslistPageError, match="Verify the Craigslist seller"):
+                await viewer.command("clfill", {"values": values})
+            assert (await viewer.command("verify", {}))["identity"] == IDENTITY
+            await viewer.command("clfill", {"values": values})
+            assert await page.locator("#PostingTitle").input_value() == values["title"]
+            assert await page.locator("#PostingBody").input_value() == values["description"]
+            assert await page.locator("#price").input_value() == "150"
+            await page.goto(photos_page)
+            await viewer.command("clphotos", {"photos": [{"name": "cover.jpg", "buffer": "AQID"},
+                                                         {"name": "detail.jpg", "buffer": "BAUG"}]})
+            assert await page.locator('input[type="file"]').evaluate("el => Array.from(el.files, f => f.name)") == [
+                "cover.jpg", "detail.jpg",
+            ]
+            verify = {"url": PUBLIC, "title": values["title"], "price": values["price"]}
+            seller = "other@example.test"
+            with pytest.raises(CraigslistPageError, match="expected seller email"):
+                await viewer.command("clverify", verify)
+            seller, linked_url = EMAIL, PUBLIC.replace(REMOTE, "9876543210")
+            with pytest.raises(CraigslistPageError, match="missing from this Craigslist seller dashboard"):
+                await viewer.command("clverify", verify)
+            linked_url = PUBLIC
+            with pytest.raises(CraigslistPageError, match="approved title and price"):
+                await viewer.command("clverify", {**verify, "price": "175"})
+            assert await viewer.command("clverify", verify) == {"state": "active", "remote_id": REMOTE, "url": PUBLIC}
+            status, listing = 404, "<h1>Page not found</h1>"
+            with pytest.raises(CraigslistPageError, match="did not confirm removal"):
+                await viewer.command("clended", {"url": PUBLIC})
+            status, listing = 410, "<h1>This posting has been deleted by its author.</h1>"
+            assert await viewer.command("clended", {"url": PUBLIC}) == {"state": "ended", "remote_id": REMOTE, "url": PUBLIC}
+            assert page.url == photos_page
+            await browser.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.django_db
+def test_craigslist_keeps_publication_and_removal_unverified_when_readback_fails(owner_client, owner, priced,
+                                                                               settings, monkeypatch):
+    settings.CRAIGSLIST_VIEWER_ENABLED = True
+    settings.BROWSER_VIEWER_URL = "http://viewer.test"
+    settings.BROWSER_VIEWER_KEY = "b" * 32
+    settings.SECRET_KEY = "test-only-local-encryption-key"
+    owner_client.force_login(owner)
+    account = BrowserWorkflowAccount.objects.create(owner=owner, marketplace="craigslist", label="Local seller")
+    viewer = reverse("interactive_viewer", args=[account.pk])
+    assert owner_client.get(viewer).status_code == 404
+    permission = reverse("save_craigslist_permission", args=[account.pk])
+    assert owner_client.post(permission, {"action": "publish", "confirm": "on"}).status_code == 302
+    assert owner_client.post(permission, {"action": "end", "confirm": "on"}).status_code == 302
+
+    calls = []
+
+    def browser_request(key, action, data=None):
+        calls.append((action, data))
+        if action == "verify":
+            return {"identity": IDENTITY, "storage": {"cookies": [{"value": "fixture-session"}]}}
+        if action == "clverify":
+            return {"state": "active", "remote_id": REMOTE, "url": PUBLIC}
+        if action == "clended":
+            raise ViewerError("Craigslist did not confirm removal")
+        return {}
+
+    monkeypatch.setattr("resale.workflow_viewer.viewer_request", browser_request)
+    monkeypatch.setattr("resale.workflow_craigslist.viewer_request", browser_request)
+    owner_client.post(reverse("open_viewer", args=[account.pk]), {"seller_email": EMAIL})
+    assert calls[0] == ("start", {"craigslist_identity": IDENTITY})
+    owner_client.post(reverse("save_viewer", args=[account.pk]))
+    account.refresh_from_db()
+    assert account.craigslist_identity == IDENTITY
+    assert "fixture-session" not in account.browser_session.encrypted_state
+
+    owner_client.post(reverse("generate", args=[priced.pk]))
+    draft = ListingDraft.objects.get(item=priced, channel="craigslist")
+    edit = reverse("edit_draft", args=[priced.pk, draft.pk])
+    owner_client.post(edit, {"craigslist-title": "Approved item", "craigslist-body": "Approved description",
+                            "craigslist-price": "150", "craigslist-local_market": "Auburn, WA",
+                            "craigslist-category": "Electronics", "craigslist-shipping": "Local pickup"})
+    owner_client.post(reverse("publish", args=[priced.pk]), {"draft": draft.pk})
+    draft.refresh_from_db()
+    assert draft.approved_at
+    page = owner_client.get(reverse("craigslist_draft", args=[draft.pk]))
+    assert b"Fill approved fields" in page.content
+    assert b"Prepare in the Craigslist browser" in owner_client.get(reverse("detail", args=[priced.pk])).content
+    prepare = reverse("craigslist_prepare", args=[draft.pk])
+    owner_client.post(prepare, {"action": "photos"})
+    assert calls[-1][0] == "clphotos" and calls[-1][1]["photos"][0]["name"] == "photo-01.jpg"
+
+    register = reverse("craigslist_register", args=[draft.pk])
+    owner_client.post(register, {"url": "https://post.craigslist.org/manage/123"})
+    assert not Listing.objects.exists()
+    assert calls[-1][0] == "clphotos"
+    owner_client.post(register, {"url": PUBLIC})
+    listing = Listing.objects.get(channel="craigslist")
+    assert listing.state == ListingState.ACTIVE and listing.verification_source == "marketplace"
+    sale = owner_client.post(reverse("mark_sold", args=[priced.pk]), {"channel": "craigslist", "price": "150"})
+    assert b"Verify Craigslist removal" in owner_client.get(sale.url).content
+    end = reverse("craigslist_end", args=[listing.pk])
+    owner_client.post(end)
+    listing.refresh_from_db()
+    assert listing.state == ListingState.MANUAL
+    monkeypatch.setattr("resale.workflow_craigslist.viewer_request", lambda *args: {
+        "state": "ended", "remote_id": REMOTE, "url": PUBLIC,
+    })
+    owner_client.post(end)
+    listing.refresh_from_db()
+    assert listing.state == ListingState.ENDED and listing.verification_source == "marketplace"
+    assert listing.operations.get(kind=OperationKind.END).state == OperationState.VERIFIED
+    priced.refresh_from_db()
+    assert priced.status == ItemStatus.SOLD_CLOSED

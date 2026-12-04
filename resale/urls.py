@@ -4,7 +4,7 @@ from django.urls import path
 from django.views.decorators.http import require_http_methods, require_safe
 
 from . import (
-    views, workflow_inbox_views, workflow_offerup, workflow_offerup_direct, workflow_offerup_listing, workflow_permission_views,
+    views, workflow_craigslist, workflow_inbox_views, workflow_offerup, workflow_offerup_direct, workflow_offerup_listing, workflow_permission_views,
     workflow_recording_views, workflow_viewer, workflow_views,
 )
 
@@ -66,6 +66,10 @@ urlpatterns = [
     path("inbox/refresh/", mutate(views.refresh_inbox), name="refresh_inbox"),
     path("inventory.csv", read(views.export_inventory), name="export_inventory"),
     path("workflows/", read(workflow_views.workflows), name="workflows"),
+    path("workflows/craigslist/drafts/<int:pk>/", read(workflow_craigslist.craigslist_draft), name="craigslist_draft"),
+    path("workflows/craigslist/drafts/<int:pk>/prepare/", mutate(workflow_craigslist.craigslist_prepare), name="craigslist_prepare"),
+    path("workflows/craigslist/drafts/<int:pk>/register/", mutate(workflow_craigslist.craigslist_register), name="craigslist_register"),
+    path("workflows/craigslist/listings/<int:pk>/end/", mutate(workflow_craigslist.craigslist_end), name="craigslist_end"),
     path("workflows/offerup/drafts/<int:pk>/", read(workflow_offerup.offerup_draft), name="offerup_draft"),
     path("workflows/offerup/drafts/<int:pk>/prepare/", mutate(workflow_offerup.prepare_offerup_draft),
          name="prepare_offerup_draft"),
@@ -96,6 +100,10 @@ urlpatterns = [
          name="offerup_permission"),
     path("workflows/accounts/<int:pk>/offerup-permission/save/", mutate(workflow_permission_views.save_offerup_permission),
          name="save_offerup_permission"),
+    path("workflows/accounts/<int:pk>/craigslist-permission/", read(workflow_permission_views.craigslist_permission),
+         name="craigslist_permission"),
+    path("workflows/accounts/<int:pk>/craigslist-permission/save/", mutate(workflow_permission_views.save_craigslist_permission),
+         name="save_craigslist_permission"),
     path("workflows/accounts/<int:pk>/record/", mutate(workflow_recording_views.start_recording), name="start_recording"),
     path("workflows/recordings/<uuid:pk>/", read(workflow_recording_views.recording_page), name="workflow_recording"),
     path("workflows/recordings/<uuid:pk>/frame/<uuid:frame>/", read(workflow_recording_views.recording_frame),

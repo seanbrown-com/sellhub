@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% block title %}Prepare Craigslist listing · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'detail' item.pk %}#previews">← Listing previews</a>
+<div class="page-title"><h1>Prepare Craigslist listing</h1></div>
+<section class="panel flow">
+  <p><strong>{{ draft.snapshot.title }}</strong> · USD {{ draft.snapshot.price }}</p>
+  <p>{{ draft.snapshot.local_market }} · {{ draft.snapshot.category }}</p>
+  {% if account %}
+  <p><a href="{% url 'interactive_viewer' account.pk %}" target="_blank" rel="noopener">Open Craigslist browser</a> · {{ account.label }}</p>
+  <p>Start a post from your Craigslist account. Choose the approved area and category, then open the posting details page.</p>
+  {% if not item.frozen %}
+  <form method="post" action="{% url 'craigslist_prepare' draft.pk %}" class="flow">
+    {% csrf_token %}<div><button name="action" value="fill">Fill approved fields</button></div>
+  </form>
+  <p>Check the map location in Craigslist and continue to the images page.</p>
+  <form method="post" action="{% url 'craigslist_prepare' draft.pk %}" class="flow">
+    {% csrf_token %}
+    <label>Photos <select name="photo">
+      <option value="">All approved photos</option>
+      {% for position, photo_id in photo_choices %}<option value="{{ position }}">Photo {{ position }}{% if forloop.first %} · Cover{% endif %}</option>{% endfor %}
+    </select></label>
+    <div><button name="action" value="photos">Add approved photos</button></div>
+  </form>
+  <p>Review the photos, location, and preview. Publish in Craigslist and complete any verification it requests.</p>
+  {% endif %}
+  <form method="post" action="{% url 'craigslist_register' draft.pk %}" class="flow">
+    {% csrf_token %}
+    <p>After publication, paste the live listing URL from your Craigslist seller dashboard.</p>
+    {{ url_form.as_p }}
+    <div><button class="primary">Verify published listing</button></div>
+  </form>
+  {% else %}
+  <p><a href="{% url 'browser_accounts' %}">Open Browser accounts</a> to connect a Craigslist seller and verify the session.</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -2,9 +2,9 @@
 {% block title %}Seller browser · Sell Hub{% endblock %}
 {% block content %}
 <a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
-<div class="page-title"><div><h1>{% if offerup %}OfferUp browser{% else %}Interactive demo browser{% endif %}</h1><p class="muted">{{ account.label }}</p></div></div>
+<div class="page-title"><div><h1>{% if live %}{{ account.get_marketplace_display }} browser{% else %}Interactive demo browser{% endif %}</h1><p class="muted">{{ account.label }}</p></div></div>
 <section class="panel flow">
-  {% if viewer_needs_resume %}<p class="notice">Reopen the OfferUp viewer to continue.</p>{% endif %}
+  {% if viewer_needs_resume %}<p class="notice">Reopen the viewer to continue.</p>{% endif %}
   {% if active %}
   {% if offerup %}
     {% if viewer_verified %}
@@ -16,11 +16,17 @@
   <form method="post" action="{% url 'save_viewer' account.pk %}">
     {% csrf_token %}<button class="primary">Verify and save session</button>
   </form>
+  {% elif craigslist %}
+    {% if viewer_verified %}<p class="notice success">Craigslist seller verified. Use your account dashboard to start or manage a post.</p>
+    {% else %}<p class="notice">Sign in to Craigslist, then click <strong>Verify and save session</strong> below.</p>{% endif %}
+    <form method="post" action="{% url 'save_viewer' account.pk %}">
+      {% csrf_token %}<button class="primary">Verify and save session</button>
+    </form>
   {% else %}<p>Click the seller field in the browser, send <code>demo-seller</code>, then click Sign in.</p>{% endif %}
-  <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}"{% if offerup %} data-browser-refresh="{% url 'viewer_frame' account.pk %}"{% endif %}>
+  <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}"{% if live %} data-browser-refresh="{% url 'viewer_frame' account.pk %}"{% endif %}>
     <div class="inline">
-      {% if offerup %}
-      <button type="button" data-viewer-home>OfferUp home</button>
+      {% if live %}
+      <button type="button" data-viewer-home>{% if craigslist %}Craigslist account{% else %}OfferUp home{% endif %}</button>
       <button type="button" data-viewer-tab="main">Main tab</button>
       <button type="button" data-viewer-tab="new">New tab</button>
       <button type="button" data-viewer-full-size aria-controls="seller-preview" aria-pressed="false">Full size</button>
@@ -36,11 +42,11 @@
     </div>
     <form class="flow" data-browser-text>
       {% csrf_token %}
-      <label>Text to send <input type="{% if offerup %}password{% else %}text{% endif %}" data-viewer-input autocomplete="off" maxlength="320" required></label>
+      <label>Text to send <input type="{% if live %}password{% else %}text{% endif %}" data-viewer-input autocomplete="off" maxlength="320" required></label>
       <div><button>Send text</button></div>
     </form>
   </div>
-  {% if not offerup %}<form method="post" action="{% url 'save_viewer' account.pk %}">
+  {% if not live %}<form method="post" action="{% url 'save_viewer' account.pk %}">
     {% csrf_token %}<button class="primary">Verify and save session</button>
   </form>{% endif %}
   <form method="post" action="{% url 'close_viewer' account.pk %}">
@@ -55,6 +61,7 @@
   <form method="post" action="{% url 'open_viewer' account.pk %}">
     {% csrf_token %}
     {% if offerup %}<label>Public OfferUp profile URL <input name="profile" type="url" maxlength="200" value="{{ account.offerup_profile }}" required></label>{% endif %}
+    {% if craigslist and not account.craigslist_identity %}<label>Craigslist account email <input name="seller_email" type="email" maxlength="254" autocomplete="off" required></label>{% endif %}
     <button>{% if active %}Restart browser{% else %}Open interactive browser{% endif %}</button>
   </form>
 </section>

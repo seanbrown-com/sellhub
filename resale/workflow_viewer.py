@@ -3,15 +3,18 @@ import uuid
 from base64 import b64decode
 
 import httpx
+from deploy.craigslist_page import seller_fingerprint
 from deploy.viewer_policy import profile_identity
 from django.conf import settings
 from django.contrib import messages
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
-from django.views.decorators.debug import sensitive_variables
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_POST
 
 from .models import BrowserPermissionAttestation, BrowserWorkflowAccount, BrowserWorkflowSession, Channel
@@ -39,7 +42,7 @@ def viewer_account(request, pk, *, lock=False):
         raise Http404
     accounts = BrowserWorkflowAccount.objects.select_for_update() if lock else BrowserWorkflowAccount.objects
     account = get_object_or_404(accounts, pk=pk, owner=request.user)
-    if "connect" not in capabilities(account)[1] and not offerup_viewer_allowed(account):
+    if "connect" not in capabilities(account)[1] and not live_viewer_allowed(account):
         raise Http404
     return account
 
@@ -48,6 +51,20 @@ def offerup_viewer_allowed(account, action=None):
     actions = (action,) if action else BrowserPermissionAttestation.Action.values
     return (offerup_browser_enabled() and account.marketplace == Channel.OFFERUP
             and account.revoked_at is None and any(has_attestation(account, supported) for supported in actions))
+
+
+def craigslist_browser_enabled():
+    return viewer_enabled() and settings.CRAIGSLIST_VIEWER_ENABLED
+
+
+def craigslist_viewer_allowed(account, action=None):
+    actions = (action,) if action else ("publish", "end")
+    return (craigslist_browser_enabled() and account.marketplace == Channel.CRAIGSLIST and not account.revoked_at
+            and any(has_attestation(account, supported) for supported in actions))
+
+
+def live_viewer_allowed(account):
+    return offerup_viewer_allowed(account) or craigslist_viewer_allowed(account)
 
 
 def viewer_id(request, account):
@@ -65,7 +82,7 @@ def viewer_request(key, action, data=None):
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
             timeout=httpx.Timeout(
                 {"inbox": 52, "prepare": 42, "publish": 34, "readback": 28, "status": 28,
-                 "sessionstatus": 4}.get(action, 16),
+                 "sessionstatus": 4, "clfill": 24, "clphotos": 24, "clverify": 26, "clended": 26}.get(action, 16),
                 connect=3,
             ), trust_env=False,
         )
@@ -91,14 +108,17 @@ def viewer_session_status(key):
 def interactive_viewer(request, pk):
     account = viewer_account(request, pk)
     offerup = account.marketplace == Channel.OFFERUP
+    craigslist = account.marketplace == Channel.CRAIGSLIST
+    live = offerup or craigslist
     current = request.session.get("browser_viewer", {})
     active = current.get("account") == account.pk and bool(current.get("id"))
-    verified = viewer_session_status(current["id"]) if offerup and active else None
+    verified = viewer_session_status(current["id"]) if live and active else None
     return render(request, "resale/interactive_viewer.html", {
-        "account": account, "active": active and (not offerup or verified is not None), "offerup": offerup,
-        "viewer_verified": verified, "viewer_needs_resume": offerup and active and verified is None,
+        "account": account, "active": active and (not live or verified is not None), "offerup": offerup,
+        "craigslist": craigslist, "live": live,
+        "viewer_verified": verified, "viewer_needs_resume": live and active and verified is None,
         "can_pick": offerup_viewer_allowed(account, "publish"),
-        "can_resume": account.marketplace == Channel.OFFERUP and BrowserWorkflowSession.objects.filter(
+        "can_resume": live and BrowserWorkflowSession.objects.filter(
             account=account, expires_at__gt=timezone.now(),
         ).exclude(remote_identity="").exists(),
     })
@@ -106,22 +126,40 @@ def interactive_viewer(request, pk):
 
 @require_POST
 @never_cache
-@sensitive_variables("data", "saved")
+@sensitive_post_parameters("seller_email")
+@sensitive_variables("data", "saved", "email")
 def open_viewer(request, pk):
     account = viewer_account(request, pk)
     profile = ""
+    craigslist = ""
     saved = None
-    if request.POST.get("resume") == "yes" and account.marketplace == Channel.OFFERUP:
+    if request.POST.get("resume") == "yes" and account.marketplace in {Channel.OFFERUP, Channel.CRAIGSLIST}:
         saved = BrowserWorkflowSession.objects.filter(account=account, expires_at__gt=timezone.now()).first()
         if not saved or not saved.remote_identity:
-            messages.error(request, "The saved OfferUp session expired. Sign in again.")
+            messages.error(request, "The saved seller session expired. Sign in again.")
             return redirect("interactive_viewer", pk=pk)
-        profile = saved.remote_identity
+        if account.marketplace == Channel.CRAIGSLIST:
+            craigslist = saved.remote_identity
+        else:
+            profile = saved.remote_identity
     elif account.marketplace == Channel.OFFERUP:
         profile = profile_identity(request.POST.get("profile", ""))
         if not profile:
             messages.error(request, "Enter the public OfferUp profile URL for this seller.")
             return redirect("interactive_viewer", pk=pk)
+    elif account.marketplace == Channel.CRAIGSLIST:
+        craigslist = account.craigslist_identity
+        if not craigslist:
+            email = request.POST.get("seller_email", "").strip()
+            try:
+                validate_email(email)
+            except ValidationError:
+                messages.error(request, "Enter the email address of your Craigslist account.")
+                return redirect("interactive_viewer", pk=pk)
+            craigslist = seller_fingerprint(email)
+    if craigslist and account.craigslist_identity and craigslist != account.craigslist_identity:
+        messages.error(request, "This browser account is linked to a different Craigslist seller.")
+        return redirect("interactive_viewer", pk=pk)
     if account.offerup_profile and profile != account.offerup_profile:
         messages.error(request, "This browser account is linked to a different OfferUp profile.")
         return redirect("interactive_viewer", pk=pk)
@@ -133,11 +171,14 @@ def open_viewer(request, pk):
             pass
     key = uuid.uuid4().hex
     try:
-        data = {"profile": profile} if profile else {"cookie": demo_cookie(account)}
+        if craigslist:
+            data = {"craigslist_identity": craigslist}
+        else:
+            data = {"profile": profile} if profile else {"cookie": demo_cookie(account)}
         if saved:
             data["storage"] = decrypt_session(account, saved)
         viewer_request(key, "start", data)
-        request.session["browser_viewer"] = {"account": account.pk, "id": key, "profile": profile}
+        request.session["browser_viewer"] = {"account": account.pk, "id": key, "profile": profile or craigslist}
     except (ViewerError, ProviderError) as error:
         messages.error(request, str(error))
     return redirect("interactive_viewer", pk=pk)
@@ -190,9 +231,9 @@ def save_viewer(request, pk):
         result = viewer_request(key, "verify")
         state = result["storage"]
         profile = request.session["browser_viewer"].get("profile", "")
-        if account.marketplace == Channel.OFFERUP:
+        if account.marketplace in {Channel.OFFERUP, Channel.CRAIGSLIST}:
             if not profile or result.get("identity") != profile:
-                raise ViewerError("The signed-in OfferUp seller did not match the selected profile.")
+                raise ViewerError(f"The signed-in {account.get_marketplace_display()} seller did not match this account.")
         else:
             cookie = next((row for row in state["cookies"] if row["name"] == DEMO_COOKIE
                            and row["domain"] == "marketplace-demo.invalid" and row["secure"] and row["httpOnly"]), None)
@@ -200,16 +241,19 @@ def save_viewer(request, pk):
                 raise ViewerError("The browser session did not match the selected demo seller.")
         with transaction.atomic():
             account = viewer_account(request, pk, lock=True)
-            if profile and not account.offerup_profile:
-                account.offerup_profile = profile
-                account.save(update_fields=["offerup_profile"])
-            if profile and account.offerup_profile != profile:
-                raise ViewerError("This browser account is linked to a different OfferUp profile.")
+            if profile:
+                field = "craigslist_identity" if account.marketplace == Channel.CRAIGSLIST else "offerup_profile"
+                bound = getattr(account, field)
+                if bound and bound != profile:
+                    raise ViewerError("This browser account is linked to a different seller.")
+                if not bound:
+                    setattr(account, field, profile)
+                    account.save(update_fields=[field])
             save_session(account, state, remote_identity=profile)
     except (ViewerError, ProviderError) as error:
         messages.error(request, str(error))
         return redirect("interactive_viewer", pk=pk)
-    if account.marketplace != Channel.OFFERUP:
+    if not profile:
         close_viewer_session(request)
     messages.success(request, "Seller browser session verified and saved.")
     return redirect("interactive_viewer", pk=pk) if profile else redirect("browser_accounts")

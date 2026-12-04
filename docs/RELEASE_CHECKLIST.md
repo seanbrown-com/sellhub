@@ -19,6 +19,11 @@
 - [ ] With separate seller permission, verify direct selling and archived inventory reads against the same account in OfferUp. Sync an authorized inbox conversation twice and check deduplication and listing association.
 - [ ] On an approved test listing, confirm **Mark sold on OfferUp** and **Archive on OfferUp** with fresh marketplace readback. Exercise direct archive from Sell Hub sale cleanup and verify that an uncertain result does not dispatch a second write.
 
+## Craigslist browser
+
+- [ ] In the authorized seller account, verify the seller and resume the saved session. Prepare an approved test item with the intended category, location, and cover photo. Publish in the viewer and verify the exact public link in Sell Hub.
+- [ ] Remove that listing from the Craigslist account and verify its removal in Sell Hub. Check that a generic error or missing page leaves the listing unverified.
+
 ## Deferred credentialed marketplace checks
 
 Resume these after more of the original specification is implemented. Keep them open until the provider has confirmed the real outcomes.

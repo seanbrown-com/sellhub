@@ -22,36 +22,47 @@ class OfferUpPermissionForm(forms.Form):
         return expires_on
 
 
-def owned_offerup_account(request, pk, *, lock=False):
+class CraigslistPermissionForm(OfferUpPermissionForm):
+    action = forms.ChoiceField(choices=[("publish", "Prepare and verify listings"), ("end", "Verify listing removal")])
+    confirm = forms.BooleanField(label="I confirm Craigslist granted this account permission for the selected action")
+
+
+def owned_account(request, pk, marketplace, *, lock=False):
     accounts = BrowserWorkflowAccount.objects.select_for_update() if lock else BrowserWorkflowAccount.objects
-    return get_object_or_404(accounts, pk=pk, owner=request.user, marketplace=Channel.OFFERUP, revoked_at__isnull=True)
+    return get_object_or_404(accounts, pk=pk, owner=request.user, marketplace=marketplace, revoked_at__isnull=True)
+
+
+def owned_offerup_account(request, pk, *, lock=False):
+    return owned_account(request, pk, Channel.OFFERUP, lock=lock)
 
 
 def permission_page(request, account, form, *, status=200):
     return render(request, "resale/offerup_permission.html", {
         "account": account, "form": form,
+        "save_permission": "save_craigslist_permission" if account.marketplace == Channel.CRAIGSLIST else "save_offerup_permission",
         "reviews": account.permission_attestations.all(),
     }, status=status)
 
 
 @never_cache
 def offerup_permission(request, pk):
-    return permission_page(request, owned_offerup_account(request, pk), OfferUpPermissionForm())
+    return permission_page(request, owned_account(request, pk, Channel.OFFERUP), OfferUpPermissionForm())
 
 
-@require_POST
 @never_cache
-@transaction.atomic
-def save_offerup_permission(request, pk):
-    account = owned_offerup_account(request, pk, lock=True)
+def craigslist_permission(request, pk):
+    return permission_page(request, owned_account(request, pk, Channel.CRAIGSLIST), CraigslistPermissionForm())
+
+
+def save_permission(request, account, form_class, redirect_to):
     action = request.POST.get("action", "publish")
-    if action not in BrowserPermissionAttestation.Action.values:
-        return permission_page(request, account, OfferUpPermissionForm(request.POST), status=400)
+    if action not in dict(form_class.base_fields["action"].choices):
+        return permission_page(request, account, form_class(request.POST), status=400)
     current = account.permission_attestations.filter(action=action).first()
     granted = request.POST.get("decision") != "withdraw"
     expiry = None
     if granted:
-        form = OfferUpPermissionForm({"action": action, **request.POST.dict()})
+        form = form_class({"action": action, **request.POST.dict()})
         if not form.is_valid():
             return permission_page(request, account, form, status=400)
         expiry = form.cleaned_data["expires_on"]
@@ -59,5 +70,21 @@ def save_offerup_permission(request, pk):
         BrowserPermissionAttestation.objects.create(
             account=account, action=action, granted=granted, recorded_by=request.user, expires_on=expiry,
         )
-    messages.success(request, "OfferUp permission attestation saved." if granted else "Attestation withdrawn.")
-    return redirect("offerup_permission", pk=account.pk)
+    messages.success(request, "Seller permission attestation saved." if granted else "Attestation withdrawn.")
+    return redirect(redirect_to, pk=account.pk)
+
+
+@require_POST
+@never_cache
+@transaction.atomic
+def save_offerup_permission(request, pk):
+    return save_permission(request, owned_account(request, pk, Channel.OFFERUP, lock=True),
+                           OfferUpPermissionForm, "offerup_permission")
+
+
+@require_POST
+@never_cache
+@transaction.atomic
+def save_craigslist_permission(request, pk):
+    return save_permission(request, owned_account(request, pk, Channel.CRAIGSLIST, lock=True),
+                           CraigslistPermissionForm, "craigslist_permission")
