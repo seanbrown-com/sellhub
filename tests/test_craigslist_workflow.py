@@ -136,9 +136,20 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
     asyncio.run(exercise())
 
 
-def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_review_form():
+@pytest.mark.parametrize("sale_fields", [
+    ("make", "model_number", "size"),
+    ("sale_manufacturer", "sale_model", "sale_size"),
+], ids=["legacy-fields", "sale-attributes"])
+def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_review_form(sale_fields, monkeypatch):
     api = pytest.importorskip("playwright.async_api")
     from deploy.browser_viewer import Viewer
+    manufacturer, model, size = sale_fields
+
+    async def advance(page, values, photos):
+        assert await page.locator(f"#{manufacturer}").input_value() == values["manufacturer"]
+        assert await page.locator(f"#{model}").input_value() == values["model_number"]
+
+    monkeypatch.setattr("deploy.browser_viewer.advance_to_review", advance)
 
     async def exercise():
         async with api.async_playwright() as playwright:
@@ -166,16 +177,16 @@ def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_revie
                     <label><input name="category" type="radio" value="parts" checked>computer parts</label>
                     <label><input name="category" type="radio" value="ele">electronics</label>
                     <button>continue</button></form>''',
-                post + "details": '''<form action="publish" method="post">
+                post + "details": f'''<form action="publish" method="post">
                     <input id="PostingTitle"><textarea id="PostingBody"></textarea><input id="price">
                     <label>ZIP code <input name="postal"></label>
-                    <input name="make" id="make" hidden>
-                    <input name="model-number" id="model_number" hidden>
-                    <script>setTimeout(() => {
-                        document.querySelector('#make').hidden = false;
-                        document.querySelector('#model_number').hidden = false;
-                    }, 350)</script>
-                    <label>size / dimensions <input name="dimensions"></label>
+                    <span>make / manufacturer</span><input name="{manufacturer}" id="{manufacturer}" hidden>
+                    <span>model name / number</span><input name="{model}" id="{model}" hidden>
+                    <script>setTimeout(() => {{
+                        document.querySelector('#{manufacturer}').hidden = false;
+                        document.querySelector('#{model}').hidden = false;
+                    }}, 350)</script>
+                    <span>size / dimensions</span><input name="{size}" id="{size}">
                     <label>condition <select name="condition"><option value="">-</option>
                         <option value="excellent">excellent</option><option value="good">good</option></select></label>
                     <fieldset><legend>reply options</legend>
@@ -204,9 +215,9 @@ def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_revie
                                    (post + "details", {"category": ["ele"]})]
             assert page.url == post + "details"
             for selector, key in (("#PostingTitle", "title"), ("#PostingBody", "description"), ("#price", "price"),
-                                  ("[name=postal]", "zip_code"), ("[name=make]", "manufacturer"),
-                                  ("[name=model-number]", "model_number"), ("[name=condition]", "condition_code"),
-                                  ("[name=dimensions]", "dimensions")):
+                                  ("[name=postal]", "zip_code"), (f"#{manufacturer}", "manufacturer"),
+                                  (f"#{model}", "model_number"), ("[name=condition]", "condition_code"),
+                                  (f"#{size}", "dimensions")):
                 assert await page.locator(selector).input_value() == values[key]
             assert await page.locator("[name=chat]").is_checked()
             assert not await page.locator("[name=phone]").is_checked()
@@ -218,9 +229,12 @@ def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_revie
                         onclick="document.querySelector('[role=combobox]').value = 'fair'; this.parentElement.hidden = true">Fair</button>
                     </div>`;
             }''')
-            await viewer.command("clstart", {**preparation, "values": {**values, "dimensions": "10 x 8 x 2 in",
-                                                                       "condition_code": "fair"}})
-            assert await page.locator("[name=dimensions]").input_value() == "10 x 8 x 2 in"
+            await viewer.command("clstage", {**preparation, "photos": [], "values": {
+                **values, "manufacturer": "Western Digital Technologies", "dimensions": "10 x 8 x 2 in",
+                "condition_code": "fair",
+            }})
+            assert await page.locator(f"#{manufacturer}").input_value() == "Western Digital Technologies"
+            assert await page.locator(f"#{size}").input_value() == "10 x 8 x 2 in"
             assert await page.get_by_role("combobox", name="condition").input_value() == "fair"
             assert len(submissions) == 3
             with pytest.raises(CraigslistPageError, match="one exact match for Bellevue"):

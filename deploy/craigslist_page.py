@@ -63,12 +63,19 @@ async def dashboard(page, fingerprint):
 
 
 async def text_field(page, selector, label):
+    from playwright.async_api import expect
+
     name = TITLE_LABEL if label == "posting title" else label_pattern(label)
-    field = page.locator(selector).or_(page.get_by_label(name)).filter(visible=True)
+    inputs = page.locator("textarea, input:is(:not([type]), [type=text], [type=number], [type=tel], [type=search])")
+    field = page.locator(selector).or_(page.get_by_label(name)).and_(inputs).filter(visible=True)
     message = f"Craigslist did not show one editable {label} field. Check the posting form in the viewer."
     await wait_for_posting_control(field, message)
-    if await field.count() != 1 or not await field.is_editable():
+    if await field.count() != 1:
         raise CraigslistPageError(message)
+    try:
+        await expect(field).to_be_editable(timeout=2_000)
+    except AssertionError:
+        raise CraigslistPageError(message) from None
     return field
 
 
@@ -80,9 +87,11 @@ async def fill_details(page, values, *, reply_options=False):
         ("description", "#PostingBody, textarea[name=PostingBody]", "description"),
         ("price", "#price, input[name=price]", "price"),
         ("zip_code", "#postal_code, input[name=postal], input[name=postal_code]", "ZIP code"),
-        ("manufacturer", "input#manufacturer, input#make, input[name=manufacturer], input[name=make]", "make / manufacturer"),
-        ("model_number", "input#model, input#model_number, input[name=model], input[name=model_number]", "model name / number"),
-        ("dimensions", "#size, input[name=size]", "size / dimensions"),
+        ("manufacturer", "input:is(#sale_manufacturer, [name=sale_manufacturer], [name$='[sale_manufacturer]'], "
+                         "#manufacturer, #make, [name=manufacturer], [name=make])", "make / manufacturer"),
+        ("model_number", "input:is(#sale_model, [name=sale_model], [name$='[sale_model]'], "
+                         "#model, #model_number, [name=model], [name=model_number])", "model name / number"),
+        ("dimensions", "input:is(#sale_size, [name=sale_size], [name$='[sale_size]'], #size, [name=size])", "size / dimensions"),
     )
     for key, selector, label in fields:
         value = values.get(key)

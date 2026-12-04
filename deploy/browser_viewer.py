@@ -304,8 +304,8 @@ class Viewer:
                 self.craigslist_preparation = None
                 await open_posting_form(self.page, self.craigslist_identity, data["subarea"], data["category"])
                 self.craigslist_preparation = (signature, self.page.url)
-                await fill_details(self.page, data["values"], reply_options=True)
                 if action == "clstart":
+                    await fill_details(self.page, data["values"], reply_options=True)
                     return {}
         self.read_only = True
         check = await self.context.new_page()
@@ -326,14 +326,14 @@ class Viewer:
         if action == "verify":
             self.verified = True
             return {"identity": self.craigslist_identity, "storage": await self.context.storage_state()}
-        if action in {"clstart", "clfill"}:
-            await fill_details(self.page, data["values"], reply_options=action == "clstart" or data.get("reply_options") is True)
+        if action in {"clstart", "clfill", "clstage"}:
+            await fill_details(self.page, data["values"], reply_options=action != "clfill" or data.get("reply_options") is True)
             if action == "clfill" and data.get("draft"):
                 signature = (data["draft"], data["subarea"], data["category"], self.page)
                 self.craigslist_preparation = (signature, self.page.url)
         elif action == "clphotos":
             await add_photos(self.page, data["photos"])
-        elif action == "clstage":
+        if action == "clstage":
             await advance_to_review(self.page, data["values"], data["photos"])
         return {}
 
