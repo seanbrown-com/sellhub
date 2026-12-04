@@ -26,7 +26,9 @@
           {% endif %}
           {% if card.key == 'craigslist' and craigslist_browser_enabled %}
             {% if card.draft.listing %}<p><a href="#listing-progress">View tracked Craigslist listing</a></p>
-            {% else %}<p><a class="button" href="{% url 'craigslist_draft' card.draft.id %}">Prepare in the Craigslist browser</a></p>{% endif %}
+            {% else %}<form method="post" action="{% url 'craigslist_prepare' card.draft.id %}">
+              {% csrf_token %}<button name="action" value="start">Prepare in the Craigslist browser</button>
+            </form>{% endif %}
           {% endif %}
           {% if card.key == 'facebook' and facebook_opentabs_configured %}
             {% if card.draft.listing %}<p><a href="#listing-progress">View tracked Facebook listing</a></p>

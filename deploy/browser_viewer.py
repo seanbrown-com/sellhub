@@ -13,7 +13,9 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.async_api import Error as PlaywrightError, async_playwright
 
-from .craigslist_page import CraigslistPageError, add_photos, dashboard, fill_details, verify_listing as craigslist_verify
+from .craigslist_page import (
+    CraigslistPageError, add_photos, dashboard, fill_details, open_posting_form, verify_listing as craigslist_verify,
+)
 from .offerup_inbox import extract_inbox
 from .offerup_page import (
     OfferUpPageError, check_page, listing_identity, pick_form_label, prepare_listing, submit_listing, verify_listing,
@@ -103,6 +105,7 @@ class Viewer:
         self.cookie = cookie
         self.profile = profile
         self.craigslist_identity = craigslist_identity
+        self.craigslist_preparation = None
         self.verified = False
         self.read_only = False
         self.prepared = None
@@ -293,6 +296,14 @@ class Viewer:
     async def craigslist_command(self, action, data):
         if not self.craigslist_identity or (action != "verify" and not self.verified):
             raise CraigslistPageError("Verify the Craigslist seller session first.")
+        if action == "clstart":
+            signature = (data["draft"], data["subarea"], data["category"], self.page)
+            if self.craigslist_preparation != (signature, self.page.url):
+                self.craigslist_preparation = None
+                await open_posting_form(self.page, self.craigslist_identity, data["subarea"], data["category"])
+                self.craigslist_preparation = (signature, self.page.url)
+                await fill_details(self.page, data["values"], reply_options=True)
+                return {}
         self.read_only = True
         check = await self.context.new_page()
         try:
@@ -312,8 +323,8 @@ class Viewer:
         if action == "verify":
             self.verified = True
             return {"identity": self.craigslist_identity, "storage": await self.context.storage_state()}
-        if action == "clfill":
-            await fill_details(self.page, data["values"])
+        if action in {"clstart", "clfill"}:
+            await fill_details(self.page, data["values"], reply_options=action == "clstart" or data.get("reply_options") is True)
         elif action == "clphotos":
             await add_photos(self.page, data["photos"])
         return {}
@@ -372,7 +383,7 @@ class Viewer:
                 if type(amount) is not int or amount not in (-400, 400):
                     raise ViewerError("Choose a scroll direction.")
                 await self.page.mouse.wheel(0, amount)
-            elif action in {"clfill", "clphotos", "clverify", "clended"}:
+            elif action in {"clstart", "clfill", "clphotos", "clverify", "clended"}:
                 return await self.craigslist_command(action, data)
             elif action == "prepare":
                 self.require_offerup_verification()
@@ -568,7 +579,7 @@ def make_handler(service, loop, secret):
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = {"prepare": 28 * 1024 * 1024, "clphotos": 28 * 1024 * 1024,
-                         "inbox": 512 * 1024, "start": 512 * 1024, "clfill": 64 * 1024}.get(
+                         "inbox": 512 * 1024, "start": 512 * 1024, "clfill": 64 * 1024, "clstart": 64 * 1024}.get(
                     match[2] if match else "", 4096,
                 )
                 if not match or not 0 < size <= limit:
@@ -583,7 +594,7 @@ def make_handler(service, loop, secret):
             try:
                 result = future.result(timeout={"inbox": 48, "prepare": 40, "publish": 32,
                                                 "readback": 26, "status": 26, "clverify": 24, "clended": 24,
-                                                "clfill": 22, "clphotos": 22}.get(match[2], 14))
+                                                "clstart": 36, "clfill": 28, "clphotos": 22}.get(match[2], 14))
             except OfferUpPageError as error:
                 self.reply(409, {"error": str(error), "code": error.code})
             except (ViewerError, CraigslistPageError) as error:

@@ -1,5 +1,6 @@
 import asyncio
 import os
+from urllib.parse import parse_qs
 
 import pytest
 from django.urls import reverse
@@ -95,6 +96,84 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
     asyncio.run(exercise())
 
 
+def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_review_form():
+    api = pytest.importorskip("playwright.async_api")
+    from deploy.browser_viewer import Viewer
+
+    async def exercise():
+        async with api.async_playwright() as playwright:
+            browser = await playwright.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+            context = await browser.new_context(offline=True)
+            page = await context.new_page()
+            viewer = Viewer(context, page, "", "", IDENTITY)
+            post = "https://post.craigslist.org/example/"
+            submissions = []
+            pages = {
+                CRAIGSLIST_ACCOUNT: f'<header>{EMAIL}<a href="/logout">log out</a></header>'
+                                    f'<a href="{post}area" target="_blank">make new post</a>',
+                post + "area": '''<b>choose the location that fits best:</b><form action="type" method="post">
+                    <label><input name="area" type="radio" value="sea" checked>Seattle</label>
+                    <label><input name="area" type="radio" value="tac">Tacoma / Pierce</label>
+                    <input type="submit" value="continue"></form>''',
+                post + "type": '''<b>what type of posting is this:</b><form action="category" method="post">
+                    <label><input name="type" type="radio" value="dealer" checked>for sale by dealer</label>
+                    <label><input name="type" type="radio" value="owner">for sale by owner</label>
+                    <button>continue</button></form>''',
+                post + "category": '''<b>please choose a category:</b><form action="details" method="post">
+                    <label><input name="category" type="radio" value="parts" checked>computer parts</label>
+                    <label><input name="category" type="radio" value="ele">electronics</label>
+                    <button>continue</button></form>''',
+                post + "details": '''<form action="publish" method="post">
+                    <input id="PostingTitle"><textarea id="PostingBody"></textarea><input id="price">
+                    <label>ZIP code <input name="postal"></label>
+                    <label>make / manufacturer <input name="make"></label>
+                    <label>model name / number <input name="model-number"></label>
+                    <label>size / dimensions <input name="dimensions"></label>
+                    <label>condition <select name="condition"><option value="">-</option>
+                        <option value="excellent">excellent</option><option value="good">good</option></select></label>
+                    <fieldset><legend>reply options</legend>
+                        <div>✓ CL mail relay <a href="/help">[?]</a></div>
+                        <label><input type="checkbox" name="chat">CL chat <small>chat on the web</small></label>
+                        <label><input type="checkbox" name="phone" checked>publish phone number</label>
+                    </fieldset><button>continue</button></form>''',
+            }
+
+            async def fixture(route):
+                request = route.request
+                if request.method == "POST":
+                    submissions.append((request.url, parse_qs(request.post_data)))
+                await route.fulfill(status=200 if request.url in pages else 404, content_type="text/html; charset=utf-8",
+                                    body=pages.get(request.url, ""))
+
+            await context.route("**/*", fixture)
+            await page.goto(CRAIGSLIST_ACCOUNT)
+            await viewer.command("verify", {})
+            values = {"title": "Approved disk", "description": "Approved description", "price": "100",
+                      "zip_code": "98391", "manufacturer": "Western Digital", "model_number": "WD4005FZBX",
+                      "condition_code": "good", "dimensions": ""}
+            preparation = {"draft": 1, "subarea": "Tacoma / Pierce", "category": "Electronics", "values": values}
+            await viewer.command("clstart", preparation)
+            assert submissions == [(post + "type", {"area": ["tac"]}), (post + "category", {"type": ["owner"]}),
+                                   (post + "details", {"category": ["ele"]})]
+            assert page.url == post + "details"
+            for selector, key in (("#PostingTitle", "title"), ("#PostingBody", "description"), ("#price", "price"),
+                                  ("[name=postal]", "zip_code"), ("[name=make]", "manufacturer"),
+                                  ("[name=model-number]", "model_number"), ("[name=condition]", "condition_code"),
+                                  ("[name=dimensions]", "dimensions")):
+                assert await page.locator(selector).input_value() == values[key]
+            assert await page.locator("[name=chat]").is_checked()
+            assert not await page.locator("[name=phone]").is_checked()
+            await viewer.command("clstart", {**preparation, "values": {**values, "dimensions": "10 x 8 x 2 in"}})
+            assert await page.locator("[name=dimensions]").input_value() == "10 x 8 x 2 in"
+            assert len(submissions) == 3
+            with pytest.raises(CraigslistPageError, match="one exact match for Bellevue"):
+                await viewer.command("clstart", {**preparation, "subarea": "Bellevue"})
+            assert page.url == post + "area" and len(submissions) == 3
+            await browser.close()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.django_db
 def test_craigslist_keeps_publication_and_removal_unverified_when_readback_fails(owner_client, owner, priced,
                                                                                settings, monkeypatch):
@@ -144,6 +223,16 @@ def test_craigslist_keeps_publication_and_removal_unverified_when_readback_fails
     assert b"Fill approved fields" in page.content
     assert b"Prepare in the Craigslist browser" in owner_client.get(reverse("detail", args=[priced.pk])).content
     prepare = reverse("craigslist_prepare", args=[draft.pk])
+    owner_client.post(prepare, {"action": "start"})
+    assert not any(action == "clstart" for action, _ in calls)
+    owner_client.post(prepare, {"action": "save_start", "subarea": "Tacoma / Pierce", "zip_code": "98391",
+                                "manufacturer": "Western Digital", "model_number": "WD4005FZBX", "condition_code": "good"})
+    assert calls[-1] == ("clstart", {"draft": draft.pk, "subarea": "Tacoma / Pierce", "category": "Electronics",
+                                     "values": {"title": "Approved item", "description": "Approved description",
+                                                "price": "150", "zip_code": "98391", "manufacturer": "Western Digital",
+                                                "model_number": "WD4005FZBX", "dimensions": "", "condition_code": "good"}})
+    owner_client.post(prepare, {"action": "start"})
+    assert calls[-1] == calls[-2]
     owner_client.post(prepare, {"action": "photos"})
     assert calls[-1][0] == "clphotos" and calls[-1][1]["photos"][0]["name"] == "photo-01.jpg"
 

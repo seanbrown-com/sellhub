@@ -5,12 +5,13 @@ from decimal import Decimal
 from hashlib import sha256
 from urllib.parse import urljoin, urlsplit
 
-from .viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing
+from .viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing, https_hostname
 
 
 EMAIL = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}", re.I)
 ACCOUNT_HOST = "accounts.craigslist.org"
 POST_HOST = "post.craigslist.org"
+TITLE_INPUT = "#PostingTitle, input[name=PostingTitle]"
 UNAVAILABLE = re.compile(
     r"(?:this posting has (?:expired|been (?:deleted by its author|removed|flagged for removal)))[.!]?", re.I,
 )
@@ -27,6 +28,11 @@ VISIBLE_TEXT_NODES = """elements => elements.flatMap(element => {
 
 class CraigslistPageError(Exception):
     pass
+
+
+def label_pattern(label):
+    words = [re.escape(word).replace("/", r"\/") for word in label.split()]
+    return re.compile(r"^\s*" + r"\s+".join(words) + r"\s*$", re.I)
 
 
 def seller_fingerprint(email):
@@ -55,24 +61,132 @@ async def dashboard(page, fingerprint):
 
 
 async def text_field(page, selector, label):
-    field = page.locator(selector)
+    field = page.locator(selector).filter(visible=True)
     if not await field.count():
-        field = page.get_by_label(label)
+        name = re.compile(r"^(?:posting )?title$", re.I) if label == "posting title" else label_pattern(label)
+        field = page.get_by_label(name).filter(visible=True)
     if await field.count() != 1 or not await field.is_visible() or not await field.is_editable():
-        raise CraigslistPageError("Open the Craigslist posting details page with the title, description, and price fields.")
+        raise CraigslistPageError(f"Craigslist did not show one editable {label} field. Check the posting form in the viewer.")
     return field
 
 
-async def fill_details(page, values):
-    if urlsplit(page.url).hostname != POST_HOST:
+async def fill_details(page, values, *, reply_options=False):
+    if https_hostname(page.url) != POST_HOST:
         raise CraigslistPageError("Open the Craigslist posting form in the viewer first.")
-    title = await text_field(page, "#PostingTitle, input[name=PostingTitle]", re.compile(r"posting title|^title$", re.I))
-    body = await text_field(page, "#PostingBody, textarea[name=PostingBody]", re.compile(r"description", re.I))
-    price = await text_field(page, "#price, input[name=price]", re.compile(r"price", re.I))
-    for field, value in ((title, values["title"]), (body, values["description"]), (price, values["price"])):
+    fields = (
+        ("title", TITLE_INPUT, "posting title"),
+        ("description", "#PostingBody, textarea[name=PostingBody]", "description"),
+        ("price", "#price, input[name=price]", "price"),
+        ("zip_code", "#postal_code, input[name=postal], input[name=postal_code]", "ZIP code"),
+        ("manufacturer", "#manufacturer, input[name=manufacturer]", "make / manufacturer"),
+        ("model_number", "#model, input[name=model]", "model name / number"),
+        ("dimensions", "#size, input[name=size]", "size / dimensions"),
+    )
+    for key, selector, label in fields:
+        value = values.get(key)
+        if not value:
+            continue
+        field = await text_field(page, selector, label)
         await field.fill(value, timeout=2_000)
         if await field.input_value() != value:
-            raise CraigslistPageError("A posting field did not keep its approved value. Check the values in the viewer.")
+            raise CraigslistPageError(f"Craigslist did not keep the approved {label}. Check the posting form in the viewer.")
+    if values.get("condition_code"):
+        await select_condition(page, values["condition_code"])
+    if reply_options:
+        await set_reply_options(page)
+
+
+async def select_condition(page, condition):
+    control = page.locator("select#condition, select[name=condition]").or_(
+        page.get_by_label(label_pattern("condition")),
+    ).filter(visible=True)
+    if await control.count() != 1:
+        raise CraigslistPageError("Craigslist did not show one condition control. Choose the approved condition in the viewer.")
+    if await control.evaluate("element => element.tagName") == "SELECT":
+        options = await control.locator("option").evaluate_all(
+            "options => options.map(option => ({label: option.label, value: option.value, disabled: option.disabled}))",
+        )
+        matches = [option["value"] for option in options if not option["disabled"]
+                   and label_pattern(condition).fullmatch(option["label"])]
+        if len(matches) == 1:
+            await control.select_option(value=matches[0], timeout=2_000)
+            if await control.input_value() == matches[0]:
+                return
+    else:
+        await control.click(timeout=2_000)
+        option = page.get_by_role("option", name=label_pattern(condition)).filter(visible=True)
+        if await option.count() == 1:
+            await option.click(timeout=2_000)
+            if label_pattern(condition).fullmatch(await control.inner_text()):
+                return
+    raise CraigslistPageError("Craigslist did not select the approved condition. Check it in the viewer.")
+
+
+async def set_reply_options(page):
+    group = page.get_by_role("group", name=label_pattern("reply options")).filter(visible=True)
+    if await group.count() != 1:
+        raise CraigslistPageError("Craigslist did not show the reply options. Check CL mail relay and CL chat in the viewer.")
+    relay_label = re.compile(r"^\s*CL mail relay\b", re.I)
+    relay = group.get_by_role("radio", name=relay_label).or_(group.get_by_role("checkbox", name=relay_label))
+    count = await relay.count()
+    if count == 1:
+        if not await relay.is_checked():
+            await relay.check(timeout=2_000)
+    else:
+        # Craigslist can show the signed-in mail relay as fixed text next to the contact options.
+        fixed_pattern = re.compile(r"^\s*(?:[✓✔]\s*)?CL mail relay\s*(?:\[\?\])?\s*$", re.I)
+        labels = await group.evaluate_all(VISIBLE_TEXT_NODES)
+        if count or not any(fixed_pattern.fullmatch(label) for label in labels) or await group.get_by_role("radio").count():
+            raise CraigslistPageError("Craigslist did not confirm CL mail relay. Check the reply options in the viewer.")
+    chat = group.get_by_role("checkbox", name=re.compile(r"^CL chat\b", re.I))
+    if await chat.count() != 1:
+        raise CraigslistPageError("Craigslist did not show a CL chat checkbox. Check the reply options in the viewer.")
+    await chat.check(timeout=2_000)
+    public_contacts = group.get_by_role("checkbox", name=re.compile(r"^(?:publish phone number|(?:publish|show) (?:my |real )?email)\b", re.I))
+    for control in await public_contacts.all():
+        if await control.is_checked():
+            await control.uncheck(timeout=2_000)
+
+
+async def posting_choice(page, prompt, label):
+    if https_hostname(page.url) != POST_HOST or not await page.get_by_text(prompt).filter(visible=True).count():
+        raise CraigslistPageError(f"Craigslist did not show the expected step for {label}. Check the viewer.")
+    option = page.get_by_role("radio", name=label_pattern(label)).filter(visible=True)
+    if await option.count() != 1:
+        raise CraigslistPageError(f"Craigslist did not offer one exact match for {label}. Check the viewer.")
+    form = option.locator("xpath=ancestor::form[1]")
+    button = form.get_by_role("button", name=label_pattern("continue")).filter(visible=True)
+    if await form.count() != 1 or await button.count() != 1:
+        raise CraigslistPageError(f"Craigslist did not show one Continue button for {label}. Check the viewer.")
+    action = await button.get_attribute("formaction") or await form.get_attribute("action") or page.url
+    if https_hostname(urljoin(page.url, action)) != POST_HOST:
+        raise CraigslistPageError("Craigslist's posting form pointed outside its posting site.")
+    await option.check(timeout=2_000)
+    await button.click(timeout=4_000)
+
+
+async def open_posting_form(page, fingerprint, subarea, category):
+    await dashboard(page, fingerprint)
+    link = page.get_by_role("link", name=label_pattern("make new post")).filter(visible=True)
+    if await link.count() != 1:
+        raise CraigslistPageError("Craigslist did not show one Make new post link on the seller dashboard.")
+    href = await link.get_attribute("href")
+    url = urljoin(page.url, href or "")
+    if not href or https_hostname(url) not in {ACCOUNT_HOST, POST_HOST}:
+        raise CraigslistPageError("Craigslist did not provide a posting link. Start the post in the viewer.")
+    await page.goto(url, wait_until="domcontentloaded", timeout=5_000)
+    area_prompt = re.compile(r"^choose the location that fits best", re.I)
+    if await page.get_by_text(area_prompt).filter(visible=True).count():
+        if not subarea:
+            raise CraigslistPageError("Craigslist asks for a subarea. Enter its exact label in Sell Hub or select it in the viewer.")
+        await posting_choice(page, area_prompt, subarea)
+    elif subarea:
+        raise CraigslistPageError("Craigslist did not show the approved subarea step. Check the location in the viewer.")
+    await posting_choice(page, re.compile(r"^what type of posting is this", re.I), "for sale by owner")
+    await posting_choice(page, re.compile(r"^please choose a category", re.I), category)
+    if https_hostname(page.url) != POST_HOST:
+        raise CraigslistPageError("Craigslist did not open the posting form. Check the viewer.")
+    await text_field(page, TITLE_INPUT, "posting title")
 
 
 async def add_photos(page, photos):

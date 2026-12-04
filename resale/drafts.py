@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from django import forms
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxLengthValidator
@@ -14,6 +16,28 @@ ETSY_WHEN = ("made_to_order", "2020_2026", "2010_2019", "2007_2009", "2000_2006"
              "1800s", "1700s", "before_1700")
 ETSY_VINTAGE_PERIODS = {"2000_2006", "before_2007", "1990s", "1980s", "1970s", "1960s", "1950s",
                         "1940s", "1930s", "1920s", "1910s", "1900s", "1800s", "1700s", "before_1700"}
+
+
+class CraigslistDetailsForm(forms.Form):
+    subarea = forms.CharField(max_length=120, required=False, label="Craigslist subarea",
+                              help_text="Use the exact Craigslist label, such as Tacoma / Pierce. Leave blank if the site has no subareas.")
+    zip_code = forms.RegexField(r"\A[0-9]{5}\Z", max_length=5, required=False, label="ZIP code",
+                                help_text="Enter a five-digit ZIP code for browser preparation.")
+    manufacturer = forms.CharField(max_length=120, required=False, label="Make / manufacturer")
+    model_number = forms.CharField(max_length=120, required=False, label="Model name / number")
+    dimensions = forms.CharField(max_length=120, required=False, label="Size / dimensions",
+                                  help_text="Use physical dimensions when applicable.")
+    condition_code = forms.ChoiceField(required=False, label="Craigslist condition", choices=[("", "Select condition"),
+        *((value, value.capitalize()) for value in ("new", "like new", "excellent", "good", "fair", "salvage")),
+    ])
+
+
+def craigslist_defaults(item):
+    facts = {key: str(item.facts.get(key) or "").strip() for key in ("brand", "model", "part_number")}
+    facts = {key: value for key, value in facts.items() if value.casefold() not in {"unknown", "n/a", "not applicable"}}
+    condition = " ".join(item.condition.lower().replace("-", " ").split()).removeprefix("used ")
+    return {"manufacturer": facts.get("brand", ""), "model_number": facts.get("model") or facts.get("part_number", ""),
+            "condition_code": condition if condition in dict(CraigslistDetailsForm.base_fields["condition_code"].choices) else ""}
 
 
 def master(item):
@@ -47,6 +71,7 @@ def preview(item, channel, defaults):
         "shipping": "Platform shipping" if channel in DIRECT else "Owner selects on marketplace",
         **{key: defaults.get(key, "") for key in ("location", "fulfillment", "payment", "return_policy",
                                                    "shipping_profile", "processing_profile")},
+        **(craigslist_defaults(item) if channel == Channel.CRAIGSLIST else {}),
     }
 
 
@@ -100,7 +125,9 @@ class DraftForm(forms.Form):
                                                                   label="Disclosed production partner ID")
         if channel == Channel.CRAIGSLIST:
             self.fields["category"].required = True
+            self.fields["category"].label = "Craigslist category label"
             self.fields["local_market"] = forms.CharField(max_length=120, label="Local Craigslist market or area")
+            self.fields.update(deepcopy(CraigslistDetailsForm.base_fields))
         if channel not in DIRECT:
             self.fields["shipping"] = forms.ChoiceField(choices=[("Owner selects on marketplace", "Decide at posting"),
                 ("Shipping", "Shipping"), ("Local pickup", "Local pickup"), ("Shipping or local pickup", "Either")])

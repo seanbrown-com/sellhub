@@ -13,7 +13,7 @@ The Settings support screen resolves capabilities against the signed-in owner's 
 | Vinted | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
 | Depop | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable pending approved partner access. | On marketplace. |
 | Poshmark | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
-| Craigslist | Permission-gated Playwright and assisted fallback | Fill approved fields and attach approved photos in a verified seller browser. Owner chooses location and confirms publication or removal. Verify publication against the seller dashboard and public page. Verify an explicit removal notice for the tracked URL. | Unavailable. | Email. |
+| Craigslist | Permission-gated Playwright and assisted fallback | Select the approved subarea, posting type, and category. Fill approved fields and set reply options. Owner reviews the map and photos and confirms publication or removal. Verify publication and removal for the tracked URL. | Unavailable. | Email and CL chat. |
 
 Credentialed acceptance for new seller inventory reads is open. The preview is requested by the owner and stores a timestamped read-only result for up to 100 listings. Missing entries carry no sale or end semantics. Production reads require explicit pilot enablement through `SELLHUB_OWNED_INVENTORY_PILOT=1`. The scope checked is `read_listings` on Reverb and `listings_r` on Etsy. Replies require an independently supported and authorized connector and remain unavailable.
 

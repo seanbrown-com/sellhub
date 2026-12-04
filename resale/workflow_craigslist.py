@@ -12,6 +12,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_POST
 
+from .drafts import CraigslistDetailsForm, craigslist_defaults
 from .inventory import audit
 from .models import BrowserWorkflowAccount, Channel, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
 from .operations import end_job, refresh_item
@@ -56,7 +57,18 @@ def approved_values(draft, *, reconcile=False):
             or item.listings.filter(channel=Channel.CRAIGSLIST).exclude(state__in=Listing.CLOSED).exists()):
         raise ProviderError("Review the current Craigslist draft and check whether an open listing already exists.")
     price_text = f"{price:.0f}" if price == price.to_integral_value() else f"{price:.2f}"
-    return {"title": values["title"], "description": values["body"].replace("\r\n", "\n"), "price": price_text}
+    return {"title": values["title"], "description": values["body"].replace("\r\n", "\n"), "price": price_text,
+            **{field: values.get(field, "") for field in CraigslistDetailsForm.base_fields if field != "subarea"}}
+
+
+def draft_page(request, draft, account, details_form=None):
+    return render(request, "resale/craigslist_draft.html", {
+        "draft": draft, "item": draft.item, "account": account, "url_form": PublicListingForm(),
+        "details_form": details_form if details_form is not None else CraigslistDetailsForm(
+            initial={**craigslist_defaults(draft.item), **draft.snapshot},
+        ),
+        "photo_choices": enumerate(draft.snapshot.get("photo_ids", []), 1),
+    })
 
 
 @never_cache
@@ -66,10 +78,7 @@ def craigslist_draft(request, pk):
         account, _ = active_seller(request, "publish")
     except ProviderError:
         account = None
-    return render(request, "resale/craigslist_draft.html", {
-        "draft": draft, "item": draft.item, "account": account, "url_form": PublicListingForm(),
-        "photo_choices": enumerate(draft.snapshot.get("photo_ids", []), 1),
-    })
+    return draft_page(request, draft, account)
 
 
 @require_POST
@@ -78,12 +87,33 @@ def craigslist_draft(request, pk):
 def craigslist_prepare(request, pk):
     draft = approved_draft(request, pk)
     try:
-        _, key = active_seller(request, "publish")
+        account, key = active_seller(request, "publish")
+        action = request.POST.get("action")
+        if action in {"save_start", "save_fill"}:
+            form = CraigslistDetailsForm(request.POST)
+            if action == "save_start":
+                form.fields["zip_code"].required = True
+            if not form.is_valid():
+                return draft_page(request, draft, account, form)
+            with transaction.atomic():
+                item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
+                draft.refresh_from_db()
+                draft.item = item
+                approved_values(draft)
+                draft.snapshot = {**draft.snapshot, **form.cleaned_data}
+                draft.save(update_fields=["snapshot"])
+            action = "start" if action == "save_start" else "fill"
         values = approved_values(draft)
-        if request.POST.get("action") == "fill":
-            viewer_request(key, "clfill", {"values": values})
-            messages.success(request, "Approved title, description, and price filled. Check location and continue in Craigslist.")
-        elif request.POST.get("action") == "photos":
+        if action == "start":
+            if not values["zip_code"]:
+                raise ProviderError("Review the Craigslist posting details and save a ZIP code before preparing the browser.")
+            viewer_request(key, "clstart", {"draft": draft.pk, "subarea": draft.snapshot.get("subarea", ""),
+                                             "category": draft.snapshot["category"], "values": values})
+            messages.success(request, "Craigslist posting details are ready. Open the viewer to check them and continue to the map.")
+        elif action == "fill":
+            viewer_request(key, "clfill", {"values": values, "reply_options": True})
+            messages.success(request, "Approved fields and reply options filled. Check location and continue in Craigslist.")
+        elif action == "photos":
             manifest = draft.snapshot.get("photo_manifest")
             if not manifest:
                 raise ProviderError("Approve the current Craigslist photo selection first.")
@@ -97,7 +127,7 @@ def craigslist_prepare(request, pk):
             viewer_request(key, "clphotos", {"photos": payload})
             messages.info(request, "Files passed to Craigslist. Check that the uploads finish and the cover is first before continuing.")
         else:
-            raise ProviderError("Choose Fill approved fields or Add approved photos.")
+            raise ProviderError("Choose Prepare in the Craigslist browser, Fill approved fields, or Add approved photos.")
     except (ProviderError, ViewerError) as error:
         messages.error(request, str(error))
     return redirect("craigslist_draft", pk=pk)

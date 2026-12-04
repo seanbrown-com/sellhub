@@ -82,7 +82,7 @@ def viewer_request(key, action, data=None):
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
             timeout=httpx.Timeout(
                 {"inbox": 52, "prepare": 42, "publish": 34, "readback": 28, "status": 28,
-                 "sessionstatus": 4, "clfill": 24, "clphotos": 24, "clverify": 26, "clended": 26}.get(action, 16),
+                 "sessionstatus": 4, "clstart": 38, "clfill": 30, "clphotos": 24, "clverify": 26, "clended": 26}.get(action, 16),
                 connect=3,
             ), trust_env=False,
         )

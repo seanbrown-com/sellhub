@@ -8,11 +8,18 @@
   <p>{{ draft.snapshot.local_market }} · {{ draft.snapshot.category }}</p>
   {% if account %}
   <p><a href="{% url 'interactive_viewer' account.pk %}" target="_blank" rel="noopener">Open Craigslist browser</a> · {{ account.label }}</p>
-  <p>Start a post from your Craigslist account. Choose the approved area and category, then open the posting details page.</p>
   {% if not item.frozen %}
-  <form method="post" action="{% url 'craigslist_prepare' draft.pk %}" class="flow">
-    {% csrf_token %}<div><button name="action" value="fill">Fill approved fields</button></div>
-  </form>
+  <details{% if not draft.snapshot.zip_code or details_form.errors %} open{% endif %}>
+    <summary>Craigslist posting details</summary>
+    <form method="post" action="{% url 'craigslist_prepare' draft.pk %}" class="flow">
+      {% csrf_token %}{{ details_form.as_p }}
+      <p>Reply options are CL mail relay and CL chat. The browser stops on the posting details page.</p>
+      <div class="inline">
+        <button name="action" value="save_start">Prepare in the Craigslist browser</button>
+        <button name="action" value="save_fill">Fill approved fields on the open form</button>
+      </div>
+    </form>
+  </details>
   <p>Check the map location in Craigslist and continue to the images page.</p>
   <form method="post" action="{% url 'craigslist_prepare' draft.pk %}" class="flow">
     {% csrf_token %}
