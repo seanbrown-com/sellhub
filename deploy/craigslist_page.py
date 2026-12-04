@@ -12,6 +12,8 @@ EMAIL = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}", re.I
 ACCOUNT_HOST = "accounts.craigslist.org"
 POST_HOST = "post.craigslist.org"
 TITLE_INPUT = "#PostingTitle, input[name=PostingTitle]"
+TITLE_LABEL = re.compile(r"^(?:posting )?title$", re.I)
+OWNER_POSTING_TYPE = "for sale by owner"
 UNAVAILABLE = re.compile(
     r"(?:this posting has (?:expired|been (?:deleted by its author|removed|flagged for removal)))[.!]?", re.I,
 )
@@ -63,7 +65,7 @@ async def dashboard(page, fingerprint):
 async def text_field(page, selector, label):
     field = page.locator(selector).filter(visible=True)
     if not await field.count():
-        name = re.compile(r"^(?:posting )?title$", re.I) if label == "posting title" else label_pattern(label)
+        name = TITLE_LABEL if label == "posting title" else label_pattern(label)
         field = page.get_by_label(name).filter(visible=True)
     if await field.count() != 1 or not await field.is_visible() or not await field.is_editable():
         raise CraigslistPageError(f"Craigslist did not show one editable {label} field. Check the posting form in the viewer.")
@@ -148,12 +150,25 @@ async def set_reply_options(page):
             await control.uncheck(timeout=2_000)
 
 
-async def posting_choice(page, prompt, label):
-    if https_hostname(page.url) != POST_HOST or not await page.get_by_text(prompt).filter(visible=True).count():
-        raise CraigslistPageError(f"Craigslist did not show the expected step for {label}. Check the viewer.")
-    option = page.get_by_role("radio", name=label_pattern(label)).filter(visible=True)
-    if await option.count() != 1:
-        raise CraigslistPageError(f"Craigslist did not offer one exact match for {label}. Check the viewer.")
+def posting_radio(page, label):
+    return page.get_by_role("radio", name=label_pattern(label)).filter(visible=True)
+
+
+async def wait_for_posting_control(control, message, *, state="visible"):
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        await control.first.wait_for(state=state, timeout=6_000)
+    except PlaywrightTimeout:
+        raise CraigslistPageError(message) from None
+
+
+async def posting_choice(page, label):
+    option = posting_radio(page, label)
+    message = f"Craigslist did not offer one exact match for {label}. Check the viewer."
+    await wait_for_posting_control(option, message)
+    if https_hostname(page.url) != POST_HOST or await option.count() != 1:
+        raise CraigslistPageError(message)
     form = option.locator("xpath=ancestor::form[1]")
     button = form.get_by_role("button", name=label_pattern("continue")).filter(visible=True)
     if await form.count() != 1 or await button.count() != 1:
@@ -163,6 +178,8 @@ async def posting_choice(page, prompt, label):
         raise CraigslistPageError("Craigslist's posting form pointed outside its posting site.")
     await option.check(timeout=2_000)
     await button.click(timeout=4_000)
+    await wait_for_posting_control(option, f"Craigslist did not advance after selecting {label}. Check the viewer.",
+                                  state="hidden")
 
 
 async def open_posting_form(page, fingerprint, subarea, category):
@@ -175,15 +192,20 @@ async def open_posting_form(page, fingerprint, subarea, category):
     if not href or https_hostname(url) not in {ACCOUNT_HOST, POST_HOST}:
         raise CraigslistPageError("Craigslist did not provide a posting link. Start the post in the viewer.")
     await page.goto(url, wait_until="domcontentloaded", timeout=5_000)
-    area_prompt = re.compile(r"^choose the location that fits best", re.I)
-    if await page.get_by_text(area_prompt).filter(visible=True).count():
+    area_prompt = page.get_by_text(re.compile(r"\bchoose the location that fits best\b", re.I)).filter(visible=True)
+    area_step = area_prompt.or_(posting_radio(page, subarea)) if subarea else area_prompt
+    await wait_for_posting_control(area_step.or_(posting_radio(page, OWNER_POSTING_TYPE)),
+                                   "Craigslist did not show its location or posting type choices. Check the viewer.")
+    if await area_step.count():
         if not subarea:
             raise CraigslistPageError("Craigslist asks for a subarea. Enter its exact label in Sell Hub or select it in the viewer.")
-        await posting_choice(page, area_prompt, subarea)
+        await posting_choice(page, subarea)
     elif subarea:
         raise CraigslistPageError("Craigslist did not show the approved subarea step. Check the location in the viewer.")
-    await posting_choice(page, re.compile(r"^what type of posting is this", re.I), "for sale by owner")
-    await posting_choice(page, re.compile(r"^please choose a category", re.I), category)
+    await posting_choice(page, OWNER_POSTING_TYPE)
+    await posting_choice(page, category)
+    await wait_for_posting_control(page.locator(TITLE_INPUT).or_(page.get_by_label(TITLE_LABEL)).filter(visible=True),
+                                   "Craigslist did not show the posting form. Check the viewer.")
     if https_hostname(page.url) != POST_HOST:
         raise CraigslistPageError("Craigslist did not open the posting form. Check the viewer.")
     await text_field(page, TITLE_INPUT, "posting title")

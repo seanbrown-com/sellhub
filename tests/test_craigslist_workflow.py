@@ -111,15 +111,18 @@ def test_craigslist_preparation_selects_exact_wizard_options_and_fills_the_revie
             pages = {
                 CRAIGSLIST_ACCOUNT: f'<header>{EMAIL}<a href="/logout">log out</a></header>'
                                     f'<a href="{post}area" target="_blank">make new post</a>',
-                post + "area": '''<b>choose the location that fits best:</b><form action="type" method="post">
+                post + "area": '''<b>choose the location that fits best:</b>
+                    <form action="type" method="post" onsubmit="event.preventDefault(); setTimeout(() => this.submit(), 350)">
                     <label><input name="area" type="radio" value="sea" checked>Seattle</label>
                     <label><input name="area" type="radio" value="tac">Tacoma / Pierce</label>
                     <input type="submit" value="continue"></form>''',
-                post + "type": '''<b>what type of posting is this:</b><form action="category" method="post">
+                post + "type": '''<div><b>what type of <span>posting</span> is this:</b> (see <a>prohibited</a>)</div>
+                    <form action="category" method="post" onsubmit="event.preventDefault(); setTimeout(() => this.submit(), 350)">
                     <label><input name="type" type="radio" value="dealer" checked>for sale by dealer</label>
                     <label><input name="type" type="radio" value="owner">for sale by owner</label>
                     <button>continue</button></form>''',
-                post + "category": '''<b>please choose a category:</b><form action="details" method="post">
+                post + "category": '''<b>please choose a category:</b>
+                    <form action="details" method="post" onsubmit="event.preventDefault(); setTimeout(() => this.submit(), 350)">
                     <label><input name="category" type="radio" value="parts" checked>computer parts</label>
                     <label><input name="category" type="radio" value="ele">electronics</label>
                     <button>continue</button></form>''',

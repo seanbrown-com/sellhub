@@ -594,7 +594,7 @@ def make_handler(service, loop, secret):
             try:
                 result = future.result(timeout={"inbox": 48, "prepare": 40, "publish": 32,
                                                 "readback": 26, "status": 26, "clverify": 24, "clended": 24,
-                                                "clstart": 36, "clfill": 28, "clphotos": 22}.get(match[2], 14))
+                                                "clstart": 48, "clfill": 28, "clphotos": 22}.get(match[2], 14))
             except OfferUpPageError as error:
                 self.reply(409, {"error": str(error), "code": error.code})
             except (ViewerError, CraigslistPageError) as error:
