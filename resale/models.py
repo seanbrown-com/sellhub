@@ -312,6 +312,7 @@ class BrowserWorkflowAccount(models.Model):
     offerup_profile = models.URLField(max_length=200, blank=True)
     offerup_form_labels = models.JSONField(default=dict, blank=True)
     craigslist_identity = models.CharField(max_length=64, blank=True, editable=False)
+    facebook_seller_id = models.CharField(max_length=32, blank=True, editable=False)
     revoked_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

@@ -6,6 +6,7 @@ from .channels import DIRECT, publish_environment
 from .marketplace_config import has_matching_application
 from .models import Channel, SellerEnvironment
 from .providers.base import ProviderError
+from .providers.facebook import available_for as facebook_opentabs_available
 from .workflow_capabilities import has_attestation
 from .workflow_viewer import craigslist_browser_enabled, craigslist_viewer_allowed
 
@@ -81,6 +82,19 @@ def capability_rows(owner_id, connections, browsers):
                                                "Verify publication" if publish else "Owner checks",
                                                "Verify removal" if end else "Owner confirms",
                                                "Unavailable", "Unavailable", "Email", "Email"),
+                                              "Fixture tested · credentialed acceptance pending")
+        elif channel == Channel.FACEBOOK and registered and facebook_opentabs_available(registered[0].owner):
+            for account in registered:
+                connected = bool(account.facebook_seller_id)
+                inventory = has_attestation(account, "inventory")
+                publish = connected and inventory and has_attestation(account, "publish")
+                end = connected and inventory and has_attestation(account, "end")
+                yield MarketplaceCapabilities(channel.label, "OpenTabs", account.label, "Production",
+                                              ("Owner-approved submission" if publish else "Permission or link required",
+                                               "Seller dashboard", "Owner confirms visibility",
+                                               "Confirmed deletion" if end else "Owner confirms",
+                                               "Read available" if inventory else "Permission required",
+                                               "Owner records sale", "In Facebook", "In Facebook"),
                                               "Fixture tested · credentialed acceptance pending")
         else:
             yield MarketplaceCapabilities(channel.label, "Assisted", "", "",

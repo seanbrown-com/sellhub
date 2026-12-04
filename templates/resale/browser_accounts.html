@@ -26,6 +26,10 @@
       {% if account.marketplace == "craigslist" and not account.revoked_at and craigslist_browser_enabled %}
       <p><a href="{% url 'craigslist_permission' account.pk %}">Craigslist permissions</a></p>
       {% endif %}
+      {% if account.marketplace == "facebook" and not account.revoked_at and facebook_opentabs_configured %}
+      <p><a href="{% url 'facebook_permission' account.pk %}">Facebook permissions</a> ·
+        <a href="{% url 'facebook_inventory' account.pk %}">OpenTabs seller inventory</a></p>
+      {% endif %}
       {% if live_viewer %}
       {% if account.browser_session.remote_identity and account.browser_session.expires_at > now %}
       <p>{{ account.get_marketplace_display }} session verified · Expires {{ account.browser_session.expires_at|date:"M j, Y H:i" }}</p>

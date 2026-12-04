@@ -27,6 +27,7 @@ from .workflow_schema import (
     validate_document, workflow_digest,
 )
 from .workflow_sessions import revoke_account, view_expires_at
+from .providers.facebook import available_for as facebook_opentabs_available
 from .workflow_viewer import craigslist_browser_enabled, live_viewer_allowed, viewer_enabled
 from .workflow_upload import APPROVED_PHOTOS, UPLOAD_CONSTRAINTS, default_upload
 
@@ -328,6 +329,7 @@ def browser_accounts(request):
         "recording_fixtures": FIXTURES.items(),
         "viewer_enabled": viewer_enabled(),
         "craigslist_browser_enabled": craigslist_browser_enabled(),
+        "facebook_opentabs_configured": facebook_opentabs_available(request.user),
     })
 
 

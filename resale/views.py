@@ -43,6 +43,7 @@ from .pricing import (
 )
 from .provider_capabilities import capability_rows, owned_inventory_available
 from .providers.base import ProviderError
+from .providers.facebook import available_for as facebook_opentabs_available
 from .recognition import review_suggestions
 from .tasks import notify_worker
 from .workflow_offerup import pending_post
@@ -567,6 +568,7 @@ def progress_context(item):
     for listing in listings:
         listing.manage_url = seller_dashboard(listing)
     return {"item": item, "listings": listings,
+            "facebook_opentabs_configured": facebook_opentabs_available(item.owner),
             "craigslist_browser_enabled": craigslist_browser_enabled(),
             "working": item.operations.filter(state__in=IN_PROGRESS).exists(),
             "recent_jobs": item.operations.order_by("-created_at")[:8]}

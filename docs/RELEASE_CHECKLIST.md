@@ -24,6 +24,11 @@
 - [ ] In the authorized seller account, verify the seller and resume the saved session. Prepare an approved test item with the intended category, location, and cover photo. Publish in the viewer and verify the exact public link in Sell Hub.
 - [ ] Remove that listing from the Craigslist account and verify its removal in Sell Hub. Check that a generic error or missing page leaves the listing unverified.
 
+## Facebook OpenTabs
+
+- [ ] In the authorized seller profile, link from the Selling tab, compare exact seller inventory IDs, and verify a different seller session is rejected.
+- [ ] Publish a specifically approved local-pickup test item. Check the location and currency before submission, confirm buyer visibility, then explicitly approve deletion and verify its exact receipt and absence from Selling.
+
 ## Deferred credentialed marketplace checks
 
 Resume these after more of the original specification is implemented. Keep them open until the provider has confirmed the real outcomes.

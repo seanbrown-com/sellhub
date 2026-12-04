@@ -1,0 +1,152 @@
+"""Client for the OpenTabs Facebook Marketplace plugin's published tool contract."""
+import json
+import re
+from decimal import Decimal
+from urllib.parse import urlsplit
+
+import httpx
+from django.conf import settings
+from django.views.decorators.debug import sensitive_variables
+
+from .base import ProviderError
+
+
+PLUGIN = "facebook-marketplace"
+SELLING = "https://www.facebook.com/marketplace/you/selling"
+ITEM_URL = "https://www.facebook.com/marketplace/item/{}/"
+CONDITIONS = (("NEW", "New"), ("USED_LIKE_NEW", "Used · Like new"),
+              ("USED_GOOD", "Used · Good"), ("USED_FAIR", "Used · Fair"))
+
+
+def configured():
+    try:
+        url = urlsplit(settings.FACEBOOK_OPENTABS_URL)
+        secure = url.scheme == "https" or (url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"})
+        valid_port = url.port is None or url.port > 0
+        return bool(secure and valid_port and url.hostname and url.username is None and url.password is None
+                    and not (url.query or url.fragment)
+                    and url.path in ("", "/") and len(settings.FACEBOOK_OPENTABS_TOKEN) >= 32
+                    and settings.FACEBOOK_OPENTABS_OWNER)
+    except ValueError:
+        return False
+
+
+def available_for(user):
+    return configured() and user.get_username() == settings.FACEBOOK_OPENTABS_OWNER
+
+
+def identifier(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{4,31}", value):
+        raise ProviderError("OpenTabs did not return a valid Facebook identifier.")
+    return value
+
+
+def amount(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{1,10}(?:\.\d{1,2})?", value):
+        raise ProviderError("OpenTabs did not return a usable Facebook price.")
+    return Decimal(value)
+
+
+class Facebook:
+    def __init__(self, transport=None):
+        if not configured():
+            raise ProviderError("Configure the private OpenTabs server before connecting Facebook.")
+        self.http = httpx.Client(base_url=settings.FACEBOOK_OPENTABS_URL, trust_env=False, transport=transport,
+                                 headers={"Authorization": f"Bearer {settings.FACEBOOK_OPENTABS_TOKEN}"},
+                                 timeout=httpx.Timeout(12, connect=3))
+        self.tab = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.http.close()
+
+    @sensitive_variables("args", "response", "result", "blocks")
+    def _call(self, name, args, *, timeout=12):
+        try:
+            response = self.http.post(f"/tools/{name}/call", json={"arguments": args},
+                                      timeout=httpx.Timeout(timeout, connect=3))
+            result = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise ProviderError("OpenTabs could not be reached or did not return a result.", retryable=True) from None
+        if not response.is_success or not isinstance(result, dict) or result.get("isError"):
+            raise ProviderError("OpenTabs rejected the Facebook request. Check the browser tab and plugin permissions.",
+                                status=response.status_code, retryable=response.status_code in {429, 502, 503, 504})
+        if "structuredContent" in result:
+            return result["structuredContent"]
+        blocks = result.get("content")
+        if isinstance(blocks, list) and len(blocks) == 1 and isinstance(blocks[0], dict) and blocks[0].get("type") == "text":
+            try:
+                return json.loads(blocks[0]["text"])
+            except (KeyError, TypeError, ValueError):
+                pass
+        raise ProviderError("OpenTabs returned an unreadable Facebook tool result.")
+
+    def _select_tab(self):
+        groups = self._call("plugin_list_tabs", {"plugin": PLUGIN})
+        if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+            raise ProviderError("Install the Facebook Marketplace plugin in OpenTabs and open its seller page.")
+        tabs = groups[0].get("tabs")
+        candidates = []
+        # Reject ambiguous tab IDs, including collisions across browser profiles.
+        if isinstance(tabs, list):
+            for tab in tabs:
+                if isinstance(tab, dict) and type(tab.get("tabId")) is int and tab["tabId"] > 0 and tab.get("ready") is True:
+                    url = str(tab.get("url", "")).split("?", 1)[0].rstrip("/")
+                    if url == SELLING:
+                        candidates.append(tab["tabId"])
+        if len(candidates) != 1 or sum(isinstance(tab, dict) and tab.get("tabId") == candidates[0] for tab in tabs) != 1:
+            raise ProviderError("Open one ready Facebook Marketplace Selling tab in your dedicated OpenTabs profile.")
+        self.tab = candidates[0]
+
+    def _tool(self, name, args, *, timeout=12):
+        return self._call(f"{PLUGIN}__{name}", {**args, "tabId": self.tab}, timeout=timeout)
+
+    def inventory(self):
+        if self.tab is None:
+            self._select_tab()
+        result = self._tool("my_listings", {}, timeout=26)
+        rows = result.get("listings") if isinstance(result, dict) else None
+        if not isinstance(rows, list) or len(rows) > 1000:
+            raise ProviderError("OpenTabs did not return a usable Facebook seller inventory.")
+        items = {}
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("is_sold")) is not bool:
+                raise ProviderError("OpenTabs returned an invalid Facebook seller inventory row.")
+            remote_id = identifier(row.get("id"))
+            if remote_id in items:
+                raise ProviderError("OpenTabs returned duplicate Facebook listing IDs.")
+            items[remote_id] = row
+        return items
+
+    def detail(self, remote_id):
+        result = self._tool("get_listing", {"listing_id": identifier(remote_id)})
+        row = result.get("listing") if isinstance(result, dict) else None
+        if not isinstance(row, dict) or row.get("id") != remote_id:
+            raise ProviderError("OpenTabs did not return the exact Facebook listing.")
+        identifier(row.get("seller_id"))
+        return row
+
+    def owned(self, seller_id, remote_id=None):
+        rows = self.inventory()
+        anchor = remote_id or next(iter(rows), None)
+        if anchor is None or anchor not in rows:
+            raise ProviderError("The seller inventory needs an existing listing to verify ownership in OpenTabs.")
+        detail = self.detail(anchor)
+        if detail["seller_id"] != seller_id:
+            raise ProviderError("The Facebook seller in the OpenTabs browser differs from the linked seller.")
+        return rows, detail
+
+    @sensitive_variables("payload")
+    def create(self, payload):
+        result = self._tool("create_listing", payload, timeout=110)
+        row = result.get("listing") if isinstance(result, dict) else None
+        if not isinstance(row, dict):
+            raise ProviderError("OpenTabs did not return a new Facebook listing ID.")
+        return identifier(row.get("id"))
+
+    def delete(self, remote_id):
+        result = self._tool("delete_listing", {"listing_id": identifier(remote_id)}, timeout=28)
+        if not isinstance(result, dict) or result.get("deleted_id") != remote_id:
+            raise ProviderError("OpenTabs did not return a deletion receipt for the exact Facebook listing.")

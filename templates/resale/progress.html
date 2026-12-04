@@ -8,6 +8,9 @@
     </div>
     {% if listing.url %}<a href="{{ listing.url }}" target="_blank" rel="noreferrer">Open marketplace listing ↗</a>{% elif listing.manage_url and listing.state != "canceled" %}<a href="{{ listing.manage_url }}" target="_blank" rel="noreferrer">Open marketplace dashboard ↗</a>{% endif %}
     {% if listing.browser_account_id and listing.channel == 'offerup' %}<p><a href="{% url 'offerup_listing' listing.pk %}">Verify in OfferUp browser</a></p>{% endif %}
+    {% if facebook_opentabs_configured and listing.channel == 'facebook' and listing.state not in listing.CLOSED %}
+    <p><a href="{% url 'facebook_listing' listing.pk %}">Manage through OpenTabs</a></p>
+    {% endif %}
     {% if listing.connection %}<small>{{ listing.connection.environment|capfirst }} · {{ listing.connection.account }}</small>{% endif %}
     {% if listing.last_verified_at %}<small>{{ listing.last_verified_at|date:"M j, H:i T" }} · {% if listing.verification_source == 'owner' %}Owner reported{% else %}Marketplace read-back{% endif %} · {{ listing.get_observed_state_display }}</small>{% endif %}
     {% if listing.last_error %}<p class="muted">{{ listing.last_error }}</p>{% endif %}

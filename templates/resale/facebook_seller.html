@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+{% block title %}Facebook seller inventory · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>
+<div class="page-title"><div><h1>Facebook seller inventory</h1><p class="muted">{{ account.label }}</p></div></div>
+<section class="panel flow">
+  {% if permitted %}
+  <p>Leave one signed-in Marketplace <strong>Selling</strong> tab open in your OpenTabs browser. Sell Hub verifies the seller using an existing listing.</p>
+  <form method="post">{% csrf_token %}<button class="primary">{% if account.facebook_seller_id %}Refresh seller inventory{% else %}Link seller and read inventory{% endif %}</button></form>
+  {% if latest %}
+    <p><a href="{% url 'job' latest.pk %}">Read status</a> · {{ latest.get_state_display }}{% if latest.message %} · {{ latest.message }}{% endif %}</p>
+    {% if latest.state == 'verified' %}
+    <h2>{{ latest.payload.result.seller_name|default:account.label }}</h2>
+    {% for listing in latest.payload.result.listings %}
+    <article class="listing">
+      <strong>{{ listing.title }}</strong> · {{ listing.price }} · {{ listing.location }}{% if listing.sold %} · Sold on Facebook{% endif %}
+      <p>Listing ID {{ listing.remote_id }} · Category ID {{ listing.category }}</p>
+      <a href="{{ listing.url }}" target="_blank" rel="noreferrer">Open Facebook item</a>
+      {% if listing.item_id %} · <a href="{% url 'detail' listing.item_id %}">View Sell Hub item</a>{% endif %}
+    </article>
+    {% endfor %}
+    {% endif %}
+  {% endif %}
+  {% else %}<p>Record inventory read permission in <a href="{% url 'facebook_permission' account.pk %}">Facebook permissions</a>.</p>{% endif %}
+</section>
+{% endblock %}

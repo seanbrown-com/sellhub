@@ -18,6 +18,8 @@ def capabilities(account):
             return "Publishing permission attested · Pilot pending", frozenset()
         if account.marketplace == Channel.CRAIGSLIST and any(has_attestation(account, action) for action in ("publish", "end")):
             return "Craigslist permission recorded", frozenset()
+        if account.marketplace == Channel.FACEBOOK and account.facebook_seller_id and has_attestation(account, "inventory"):
+            return "Facebook seller linked", frozenset()
         return "Permission review required", frozenset()
     if not settings.BROWSER_WORKFLOW_DEMO_ENABLED:
         return "Local demo disabled", frozenset()

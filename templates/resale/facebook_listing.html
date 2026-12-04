@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block title %}Manage Facebook listing · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'detail' listing.item_id %}#listing-progress">← Listing progress</a>
+<div class="page-title"><h1>Manage Facebook listing</h1></div>
+<section class="panel flow">
+  <p>{{ listing.item.title }} · {{ listing.get_state_display }}</p>
+  {% if listing.url %}<p><a href="{{ listing.url }}" target="_blank" rel="noreferrer">Open Facebook item</a></p>{% endif %}
+  {% if listing.last_error %}<p>{{ listing.last_error }}</p>{% endif %}
+  {% if listing.state not in listing.CLOSED %}
+  <form method="post" class="flow">
+    {% csrf_token %}{{ confirm_form.as_p }}
+    <div><button name="action" value="confirm">Confirm visible and link listing</button></div>
+  </form>
+  {% if can_delete and listing.remote_id %}
+  <form method="post" class="flow">
+    {% csrf_token %}
+    <label class="check"><input type="checkbox" name="confirm_delete" value="yes" required> Permanently delete Facebook listing {{ listing.remote_id }}.</label>
+    <div><button name="action" value="delete">Delete through OpenTabs</button></div>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

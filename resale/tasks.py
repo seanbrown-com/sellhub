@@ -32,6 +32,7 @@ from .workflow_demo import run_demo
 from .workflow_lifecycle import connect_demo, end_demo, publish_demo
 from .workflow_inventory import inventory_values
 from .workflow_inbox import queue_due_inboxes, run_browser_inbox
+from .workflow_facebook import inventory_read as read_facebook_inventory, run_end as end_facebook, run_publish as publish_facebook
 from .workflow_offerup_direct import read_seller_inventory as read_offerup_inventory, run_listing_action as run_offerup_action
 from .workflow_recording import record_demo
 from .workflow_sessions import purge_expired_browser_data
@@ -206,12 +207,19 @@ def run_operation(op_id):
         return
     try:
         try:
-            if op.kind == OperationKind.OFFERUP_ACTION or (op.kind == OperationKind.END and op.browser_account_id):
+            browser_channel = op.browser_account.marketplace if op.browser_account_id else None
+            if op.kind == OperationKind.PUBLISH and browser_channel == Channel.FACEBOOK:
+                publish_facebook(op)
+            elif op.kind == OperationKind.END and browser_channel == Channel.FACEBOOK:
+                end_facebook(op)
+            elif op.kind == OperationKind.OFFERUP_ACTION or (op.kind == OperationKind.END and browser_channel == Channel.OFFERUP):
                 run_offerup_action(op)
             elif op.listing_id:
                 listing_task(op)
             elif op.kind == OperationKind.OWNED_INVENTORY:
-                if op.browser_account_id:
+                if browser_channel == Channel.FACEBOOK:
+                    read_facebook_inventory(op)
+                elif browser_channel == Channel.OFFERUP:
                     read_offerup_inventory(op)
                 else:
                     read_owned_inventory(op)

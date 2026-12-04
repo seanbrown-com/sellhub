@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block title %}Review Facebook publication · Sell Hub{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'detail' draft.item_id %}#previews">← Listing previews</a>
+<div class="page-title"><h1>Review Facebook publication</h1></div>
+<section class="panel flow">
+  <p><strong>{{ draft.snapshot.title }}</strong> · USD {{ draft.snapshot.price }} · Category ID {{ draft.snapshot.category|default:'Required' }}</p>
+  <p class="preserve">{{ draft.snapshot.body }}</p>
+  <p>{{ draft.snapshot.photo_ids|length }} approved photos</p>
+  <p>Check your Facebook listing composer for the current location and currency, then return to the Selling tab. OpenTabs uses those location and currency settings.</p>
+  <form method="post" class="flow">{% csrf_token %}{{ form.as_p }}<div><button class="primary">Publish through OpenTabs</button></div></form>
+  <p><a href="{% url 'browser_accounts' %}">Manage Facebook seller accounts</a></p>
+</section>
+{% endblock %}

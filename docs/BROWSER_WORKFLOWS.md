@@ -134,6 +134,33 @@ docker compose --env-file .env ps browser-viewer craigslist-egress
 
 For removal, open the seller browser from the tracked listing, remove the exact post in the Craigslist account, and click **Verify Craigslist removal**. Only an explicit Craigslist unavailability notice for that listing clears the sale cleanup as marketplace-verified. The existing owner confirmation remains available when automated verification is inconclusive. Buyer replies are handled in email. [Craigslist removal instructions](https://www.craigslist.org/about/help/posting/modify/delete)
 
+## Facebook Marketplace with OpenTabs
+
+1. On a machine running Chrome, install OpenTabs using its quick start and install `opentabs-plugin-facebook-marketplace` version `0.1.2`. Use a dedicated Chrome profile for the authorized seller. Sign in to Facebook there, open the Marketplace **Selling** page, and enable the plugin in the OpenTabs side panel. Keep one ready Selling tab open and respond to any OpenTabs approval prompts. [OpenTabs Quick Start](https://opentabs.dev/docs/quick-start) · [Marketplace plugin](https://github.com/nikhilweee/opentabs-plugin-facebook-marketplace)
+2. Set the following values in the Sell Hub deployment `.env`. `SELLHUB_FACEBOOK_OPENTABS_OWNER` is your Sell Hub username. Use the OpenTabs server’s bearer token, available in its `~/.opentabs/extension/auth.json`. Both the web and worker services need access to the endpoint. For `./dev` on the OpenTabs Mac, export the same variables in the shell before starting Django and use `http://127.0.0.1:9515`. For Proxmox, use a private HTTPS reverse proxy to the loopback server on the OpenTabs host. Set the URL to the server root. [OpenTabs HTTP endpoints](https://opentabs.dev/docs/reference/mcp-server)
+
+   ```dotenv
+   SELLHUB_FACEBOOK_OPENTABS_URL=https://private-opentabs.example.com
+   SELLHUB_FACEBOOK_OPENTABS_TOKEN=
+   SELLHUB_FACEBOOK_OPENTABS_OWNER=
+   ```
+
+   Restrict the proxy to requests from Sell Hub’s host. Forward `Host: 127.0.0.1:9515` because OpenTabs checks the upstream host header. In an Nginx HTTPS virtual host on the OpenTabs machine, this location passes the required endpoint, keeps the bearer header, and allows the approved photo batch.
+
+   ```nginx
+   location /tools/ {
+       client_max_body_size 32m;
+       proxy_read_timeout 120s;
+       proxy_set_header Host 127.0.0.1:9515;
+       proxy_set_header Authorization $http_authorization;
+       proxy_pass http://127.0.0.1:9515;
+   }
+   ```
+
+3. Upgrade to the release with the Facebook integration and apply the Compose environment. In **Marketplace workflows → Browser accounts**, add a Facebook Marketplace account. Use **Facebook permissions** to attest to inventory read, publish, and deletion as separately granted by Meta. Then choose **OpenTabs seller inventory → Link seller and read inventory**. Sell Hub verifies the seller from an existing listing on the Selling page. For an empty account, use the assisted listing flow for the first item.
+4. Prepare a Facebook preview and set the numeric Facebook category ID. The seller inventory shows IDs for existing listings. OpenTabs also exposes its category catalog through `facebook-marketplace__list_categories`. Approve the preview and choose **Review OpenTabs publication**. Check location and USD currency in Facebook, return to the Selling tab, and approve the Sell Hub submission for local pickup. Use **Manage through OpenTabs** to confirm the exact listing is visible after Facebook review. A timed out submission stays unverified. Check Selling before attempting another post.
+5. For removal, open **Manage through OpenTabs** on the linked item and confirm permanent deletion of the displayed listing ID. Sell Hub requires the exact delete receipt and a fresh Selling read. A lost receipt leaves the listing for manual verification. An existing assisted listing can be linked through the same page before deletion.
+
 ## Verification
 
 Migrations `0008_browser_workflow_dry_runs` through `0019_remember_offerup_form_labels` cover the demo builder, workflow activation, viewer identities, OfferUp listing verification and browser inbox. The PostgreSQL and Chromium regression suite passed 80 tests. Disposable Compose runs verified recording, replay, isolated browser networking, and demo publication and ending with approved inventory and its photo. The latest run also verified OfferUp attestation with live browser actions gated. Proxmox guest and live OfferUp verification are pending.

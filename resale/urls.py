@@ -4,7 +4,7 @@ from django.urls import path
 from django.views.decorators.http import require_http_methods, require_safe
 
 from . import (
-    views, workflow_craigslist, workflow_inbox_views, workflow_offerup, workflow_offerup_direct, workflow_offerup_listing, workflow_permission_views,
+    views, workflow_craigslist, workflow_facebook, workflow_inbox_views, workflow_offerup, workflow_offerup_direct, workflow_offerup_listing, workflow_permission_views,
     workflow_recording_views, workflow_viewer, workflow_views,
 )
 
@@ -66,6 +66,8 @@ urlpatterns = [
     path("inbox/refresh/", mutate(views.refresh_inbox), name="refresh_inbox"),
     path("inventory.csv", read(views.export_inventory), name="export_inventory"),
     path("workflows/", read(workflow_views.workflows), name="workflows"),
+    path("workflows/facebook/drafts/<int:pk>/", mutate(workflow_facebook.draft_page), name="facebook_draft"),
+    path("workflows/facebook/listings/<int:pk>/", mutate(workflow_facebook.listing_page), name="facebook_listing"),
     path("workflows/craigslist/drafts/<int:pk>/", read(workflow_craigslist.craigslist_draft), name="craigslist_draft"),
     path("workflows/craigslist/drafts/<int:pk>/prepare/", mutate(workflow_craigslist.craigslist_prepare), name="craigslist_prepare"),
     path("workflows/craigslist/drafts/<int:pk>/register/", mutate(workflow_craigslist.craigslist_register), name="craigslist_register"),
@@ -90,6 +92,10 @@ urlpatterns = [
          name="offerup_inbox"),
     path("workflows/accounts/<int:pk>/offerup-inventory/", mutate(workflow_offerup_direct.seller_inventory),
          name="offerup_seller_inventory"),
+    path("workflows/accounts/<int:pk>/facebook-inventory/", mutate(workflow_facebook.seller_inventory), name="facebook_inventory"),
+    path("workflows/accounts/<int:pk>/facebook-permission/", read(workflow_permission_views.facebook_permission), name="facebook_permission"),
+    path("workflows/accounts/<int:pk>/facebook-permission/save/", mutate(workflow_permission_views.save_facebook_permission),
+         name="save_facebook_permission"),
     path("workflows/accounts/<int:pk>/viewer/", read(workflow_viewer.interactive_viewer), name="interactive_viewer"),
     path("workflows/accounts/<int:pk>/viewer/open/", mutate(workflow_viewer.open_viewer), name="open_viewer"),
     path("workflows/accounts/<int:pk>/viewer/frame/", read(workflow_viewer.viewer_frame), name="viewer_frame"),

@@ -76,6 +76,10 @@ SOFTWARE.
 
 The direct OfferUp adapter adapts the published seller query contracts from the pinned OfferUp CLI by Trevin Chow and contributors. The Python transport, account checks, and operation verification are Sell Hub implementations. [Pinned source](https://github.com/mvanhorn/printing-press-library/tree/c7943b3123991bdaad3bcf730c3ef3b14a506ba7/library/commerce/offerup) · [Apache-2.0 license](docs/integrations/licenses/printing-press-offerup.LICENSE) · [Upstream NOTICE](docs/integrations/licenses/printing-press-offerup.NOTICE)
 
+## OpenTabs Facebook Marketplace
+
+Sell Hub’s optional Facebook integration uses the published tool contract of `opentabs-plugin-facebook-marketplace` 0.1.2. Install the plugin separately on the OpenTabs browser host. The plugin is MIT, copyright (c) 2026 Nikhil Verma. [Project source](https://github.com/nikhilweee/opentabs-plugin-facebook-marketplace) · [MIT license](docs/integrations/licenses/opentabs-facebook-marketplace.LICENSE)
+
 ## Vendored UI assets
 
 - HTMX 2.0.8, 0BSD. [License](static/vendor/htmx.LICENSE)

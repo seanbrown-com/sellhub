@@ -27,6 +27,12 @@ class CraigslistPermissionForm(OfferUpPermissionForm):
     confirm = forms.BooleanField(label="I confirm Craigslist granted this account permission for the selected action")
 
 
+class FacebookPermissionForm(OfferUpPermissionForm):
+    action = forms.ChoiceField(choices=[("inventory", "Read seller inventory"), ("publish", "Publish approved listings"),
+                                        ("end", "Delete confirmed listings")], initial="inventory")
+    confirm = forms.BooleanField(label="I confirm Meta granted this account permission for the selected action")
+
+
 def owned_account(request, pk, marketplace, *, lock=False):
     accounts = BrowserWorkflowAccount.objects.select_for_update() if lock else BrowserWorkflowAccount.objects
     return get_object_or_404(accounts, pk=pk, owner=request.user, marketplace=marketplace, revoked_at__isnull=True)
@@ -39,7 +45,7 @@ def owned_offerup_account(request, pk, *, lock=False):
 def permission_page(request, account, form, *, status=200):
     return render(request, "resale/offerup_permission.html", {
         "account": account, "form": form,
-        "save_permission": "save_craigslist_permission" if account.marketplace == Channel.CRAIGSLIST else "save_offerup_permission",
+        "save_permission": f"save_{account.marketplace}_permission",
         "reviews": account.permission_attestations.all(),
     }, status=status)
 
@@ -52,6 +58,11 @@ def offerup_permission(request, pk):
 @never_cache
 def craigslist_permission(request, pk):
     return permission_page(request, owned_account(request, pk, Channel.CRAIGSLIST), CraigslistPermissionForm())
+
+
+@never_cache
+def facebook_permission(request, pk):
+    return permission_page(request, owned_account(request, pk, Channel.FACEBOOK), FacebookPermissionForm())
 
 
 def save_permission(request, account, form_class, redirect_to):
@@ -88,3 +99,11 @@ def save_offerup_permission(request, pk):
 def save_craigslist_permission(request, pk):
     return save_permission(request, owned_account(request, pk, Channel.CRAIGSLIST, lock=True),
                            CraigslistPermissionForm, "craigslist_permission")
+
+
+@require_POST
+@never_cache
+@transaction.atomic
+def save_facebook_permission(request, pk):
+    return save_permission(request, owned_account(request, pk, Channel.FACEBOOK, lock=True),
+                           FacebookPermissionForm, "facebook_permission")
