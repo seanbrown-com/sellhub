@@ -8,7 +8,7 @@ import pytest
 from django.urls import reverse
 
 from deploy.browser_egress import Relay
-from deploy.craigslist_page import CraigslistPageError, select_condition, seller_fingerprint
+from deploy.craigslist_page import CraigslistPageError, add_photos, select_condition, seller_fingerprint
 from deploy.viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing
 from resale.drafts import craigslist_details
 from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
@@ -21,6 +21,14 @@ EMAIL = "seller@example.test"
 IDENTITY = seller_fingerprint(EMAIL)
 PUBLIC = "https://seattle.craigslist.org/see/ele/d/auburn-approved-item/1234567890.html"
 REMOTE = "1234567890"
+
+
+def classic_images_form(count=0, action=""):
+    return f"""<p>Draft images <span class="imgcount">{count}</span></p>
+        <form class="add" action="{action}" method="post" enctype="multipart/form-data">
+          <input id="classic-file-input" name="file" type="file" multiple onchange="this.form.submit()">
+        </form><a href="?modern=1">Use modern image uploader</a>
+        <form action="preview" method="post"><button>done with images</button></form>"""
 
 
 def test_craigslist_relay_and_listing_boundaries(monkeypatch):
@@ -106,13 +114,13 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
             preview_page = "https://post.craigslist.org/example/preview"
             done_page = "https://post.craigslist.org/example/done"
             form = '<input id="PostingTitle"><textarea id="PostingBody"></textarea><input id="price">'
-            image_form = '<input type="file" multiple hidden>'
             active = '<h1 class="postingtitle"><span id="titletextonly">Approved item</span> <span class="price">$150</span></h1>'
             preview = (active + '<div id="postingbody">Approved description</div>'
                        '<div id="thumbs"><img src="https://images.craigslist.org/one_200x200.jpg"></div>'
                        '<form action="/example/done" method="post"><button>publish</button></form>')
             status, listing = 200, active
             publishes = []
+            uploads = []
 
             async def fixture(route):
                 url = route.request.url
@@ -121,8 +129,12 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
                 elif url == done_page:
                     publishes.append(route.request.method)
                     body = f'<a href="{PUBLIC}">Approved item</a>'
+                elif url == photos_page:
+                    if route.request.method == "POST":
+                        uploads.append(route.request.post_data_buffer)
+                    body = classic_images_form(2 if uploads else 0)
                 else:
-                    body = {details_page: form, photos_page: image_form, PUBLIC: listing, preview_page: preview}.get(url, "")
+                    body = {details_page: form, PUBLIC: listing, preview_page: preview}.get(url, "")
                 await route.fulfill(status=status if url == PUBLIC else 200, content_type="text/html", body=body)
 
             await context.route("**/*", fixture)
@@ -136,11 +148,12 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
             assert await page.locator("#PostingBody").input_value() == values["description"]
             assert await page.locator("#price").input_value() == "150"
             await page.goto(photos_page)
-            await viewer.command("clphotos", {"photos": [{"name": "cover.jpg", "buffer": "AQID"},
-                                                         {"name": "detail.jpg", "buffer": "BAUG"}]})
-            assert await page.locator('input[type="file"]').evaluate("el => Array.from(el.files, f => f.name)") == [
-                "cover.jpg", "detail.jpg",
-            ]
+            photos = [{"name": "cover.jpg", "buffer": "AQID"}, {"name": "detail.jpg", "buffer": "BAUG"}]
+            await viewer.command("clphotos", {"photos": photos})
+            assert len(uploads) == 1 and await page.locator(".imgcount").inner_text() == "2"
+            with pytest.raises(CraigslistPageError, match="already has images"):
+                await add_photos(page, photos, require_empty=True)
+            assert len(uploads) == 1
             verify = {"url": PUBLIC, "title": values["title"], "price": values["price"]}
             seller = "other@example.test"
             with pytest.raises(CraigslistPageError, match="expected seller email"):
@@ -177,13 +190,14 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
     asyncio.run(exercise())
 
 
-def test_craigslist_staging_resumes_after_correcting_the_map_zip(monkeypatch):
+def test_craigslist_staging_resumes_the_same_draft_through_image_upload(monkeypatch):
     api = pytest.importorskip("playwright.async_api")
     from deploy.browser_viewer import Viewer
 
     base = "https://post.craigslist.org/staging/"
     photo_url = "https://images.craigslist.org/approved_300x300.jpg"
     opens, submissions = [], []
+    upload_action = "other-draft"
 
     async def open_details(page, fingerprint, subarea, category):
         opens.append(category)
@@ -199,9 +213,14 @@ def test_craigslist_staging_resumes_after_correcting_the_map_zip(monkeypatch):
         base + "map": """<div class="leaflet-container">Location preview</div><form action="photos" method="post">
             <input type="hidden" name="postal" value="98002"><label for="postal">ZIP code</label>
             <input id="postal" name="visible_postal" value="98002"><input type="submit" value="continue"></form>""",
-        base + "photos": f"""<form action="preview" method="post">
-            <input type="file" multiple hidden onchange="document.getElementById('image').src='{photo_url}'">
-            <img id="image"><button>done with images</button></form>""",
+        base + "photos": """<form class="add" method="post" enctype="multipart/form-data">
+            <input id="classic-file-input" name="file" type="file" multiple></form>
+            <a id="classic" href="?classic=1" hidden>Use classic image uploader</a>
+            <form action="preview" method="post"><button>done with images</button></form>
+            <script>setTimeout(() => {
+                document.querySelector("form.add").remove();
+                document.querySelector("#classic").hidden = false;
+            }, 300);</script>""",
         base + "preview": f"""<h1 class="postingtitle"><span id="titletextonly">Approved item</span>
             <span class="price">$150</span></h1><div id="postingbody">Approved description</div>
             <div id="thumbs"><img src="{photo_url}"></div>
@@ -214,9 +233,14 @@ def test_craigslist_staging_resumes_after_correcting_the_map_zip(monkeypatch):
             return await route.fulfill(path=Path(__file__).parent / "fixtures" / "cymbal.jpg", content_type="image/jpeg")
         if route.request.method == "POST":
             submissions.append(url)
+        if url == base + "photos?classic=1":
+            count = 1 if route.request.method == "POST" else 0
+            return await route.fulfill(body=classic_images_form(count, upload_action),
+                                       content_type="text/html")
         await route.fulfill(status=200 if url in pages else 404, body=pages.get(url, ""), content_type="text/html")
 
     async def exercise():
+        nonlocal upload_action
         async with api.async_playwright() as playwright:
             browser = await playwright.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
             context = await browser.new_context(offline=True)
@@ -232,9 +256,15 @@ def test_craigslist_staging_resumes_after_correcting_the_map_zip(monkeypatch):
             assert page.url == base + "map"
             assert submissions == [base + "map"]
             await page.locator("#postal").fill("98391")
+            with pytest.raises(CraigslistPageError, match="classic upload form for this draft"):
+                await viewer.command("clstage", stage)
+            assert page.url == base + "photos?classic=1"
+            assert submissions == [base + "map", base + "photos"]
+            upload_action = ""
+            await page.reload()
             await viewer.command("clstage", stage)
             assert opens == ["Electronics"]
-            assert submissions == [base + step for step in ("map", "photos", "preview")]
+            assert submissions == [base + step for step in ("map", "photos", "photos?classic=1", "preview")]
             assert page.url == base + "preview"
             review = await viewer.command("capturereview", {"draft": 42, "values": values, "photo_count": 1})
             assert review["review"]

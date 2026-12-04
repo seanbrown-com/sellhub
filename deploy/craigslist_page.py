@@ -234,17 +234,65 @@ async def open_posting_form(page, fingerprint, subarea, category):
     await text_field(page, TITLE_INPUT, "posting title")
 
 
-async def add_photos(page, photos):
-    upload = page.locator("input[type=file]")
-    if (urlsplit(page.url).hostname != POST_HOST or await upload.count() != 1
-            or not await upload.is_enabled()):
+def posting_images(page):
+    return page.get_by_role("button", name=label_pattern("done with images")).filter(visible=True)
+
+
+async def add_photos(page, photos, *, require_empty=False):
+    from playwright.async_api import Error as PlaywrightError, expect
+
+    draft_url = page.url
+    if https_hostname(draft_url) != POST_HOST or not photos:
         raise CraigslistPageError("Continue to Craigslist's Add images page and leave it open in the viewer.")
+    classic = page.get_by_role("link", name=label_pattern("use classic image uploader")).filter(visible=True)
+    modern = page.get_by_role("link", name=label_pattern("use modern image uploader")).filter(visible=True)
+    await wait_for_posting_control(classic.or_(modern), "Craigslist's image uploader did not initialize. Check the images page in the viewer.")
+    if await classic.count() == 1 and not await modern.count():
+        href = await classic.get_attribute("href")
+        target = urljoin(draft_url, href or "")
+        if (not href or https_hostname(target) != POST_HOST
+                or urlsplit(target).path != urlsplit(draft_url).path):
+            raise CraigslistPageError("Craigslist's upload mode link did not point to this draft.")
+        try:
+            await classic.click(timeout=4_000)
+        except PlaywrightError:
+            raise CraigslistPageError("Craigslist did not open the classic uploader. Check the images page in the viewer.") from None
+        await wait_for_posting_control(modern, "Craigslist did not open the classic uploader. Check the images page in the viewer.")
+
+    upload = page.locator("form.add input#classic-file-input[type=file][name=file]")
+    if await upload.count() != 1:
+        raise CraigslistPageError("Craigslist did not show the classic upload form for this draft.")
+    submit = await upload.evaluate("input => ({ action: input.form.action, method: input.form.method, encoding: input.form.enctype })")
+    action = submit.get("action", "")
+    if (await modern.count() != 1 or https_hostname(page.url) != POST_HOST or https_hostname(action) != POST_HOST
+            or urlsplit(action).path != urlsplit(draft_url).path or submit.get("method") != "post"
+            or submit.get("encoding") != "multipart/form-data" or not await upload.is_enabled()):
+        raise CraigslistPageError("Craigslist did not show the classic upload form for this draft.")
     if len(photos) > 1 and await upload.get_attribute("multiple") is None:
         raise CraigslistPageError("This Craigslist photo form accepts one file at a time. Select one photo and retry.")
-    await upload.set_input_files([
+
+    counter = page.locator(".imgcount").filter(visible=True)
+    counts = await counter.all_inner_texts()
+    if len(counts) != 1 or not counts[0].strip().isdecimal():
+        raise CraigslistPageError("Craigslist's image count is unavailable. Check the images page in the viewer.")
+    before = int(counts[0].strip())
+    if require_empty and before:
+        raise CraigslistPageError("This Craigslist draft already has images. Check them in the viewer before capturing the preview.")
+    expected = before + len(photos)
+    files = [
         {"name": photo["name"], "mimeType": "image/jpeg", "buffer": b64decode(photo["buffer"], validate=True)}
         for photo in photos
-    ], timeout=4_000)
+    ]
+    try:
+        await upload.set_input_files(files, timeout=4_000)
+        await expect(counter).to_have_text(str(expected), timeout=15_000)
+    except (PlaywrightError, AssertionError):
+        counts = await counter.all_inner_texts() if not page.is_closed() else []
+        if len(counts) == 1 and counts[0].strip().isdecimal():
+            raise CraigslistPageError(
+                f"Craigslist shows {counts[0].strip()} images. Sell Hub expected {expected}. Check the images page in the viewer."
+            ) from None
+        raise CraigslistPageError(f"Craigslist did not confirm the expected {expected} images. Check the images page in the viewer.") from None
 
 
 def posting_map(page):
@@ -272,27 +320,20 @@ async def continue_review_step(page, name, destination, message):
 
 
 async def advance_to_review(page, values, photos):
-    from playwright.async_api import TimeoutError as PlaywrightTimeout
-
-    map_control = posting_map(page)
-    if not await map_control.count():
-        await continue_review_step(page, "continue", map_control, "Craigslist did not open the map. Check the posting form in the viewer.")
-    zip_code = values.get("zip_code", "")
-    postal = page.locator("input:is([name=postal], [name=postal_code], #postal, #postal_code)").or_(
-        page.get_by_label(label_pattern("ZIP code")).and_(page.locator("input")),
-    ).filter(visible=True)
-    if (https_hostname(page.url) != POST_HOST or not zip_code
-            or await postal.count() != 1 or await postal.input_value() != zip_code):
-        raise CraigslistPageError("Confirm the map location and approved ZIP code in the Craigslist viewer, then retry Prepare and capture.")
-    images_step = page.get_by_role("button", name=label_pattern("done with images")).filter(visible=True)
-    await continue_review_step(page, "continue", images_step, "Craigslist did not open the images page. Check the map in the viewer.")
-    await add_photos(page, photos)
-    try:
-        await page.wait_for_function(r"""count => Array.from(document.images).filter(image =>
-            image.complete && image.naturalWidth && /^https:\/\/images\.craigslist\.org\//.test(image.currentSrc)
-        ).length >= count""", arg=len(photos), timeout=9_000)
-    except PlaywrightTimeout:
-        raise CraigslistPageError("Craigslist did not confirm all photo uploads. Check the images page in the viewer.") from None
+    images_step = posting_images(page)
+    if not await images_step.count():
+        map_control = posting_map(page)
+        if not await map_control.count():
+            await continue_review_step(page, "continue", map_control, "Craigslist did not open the map. Check the posting form in the viewer.")
+        zip_code = values.get("zip_code", "")
+        postal = page.locator("input:is([name=postal], [name=postal_code], #postal, #postal_code)").or_(
+            page.get_by_label(label_pattern("ZIP code")).and_(page.locator("input")),
+        ).filter(visible=True)
+        if (https_hostname(page.url) != POST_HOST or not zip_code
+                or await postal.count() != 1 or await postal.input_value() != zip_code):
+            raise CraigslistPageError("Confirm the map location and approved ZIP code in the Craigslist viewer, then retry Prepare and capture.")
+        await continue_review_step(page, "continue", images_step, "Craigslist did not open the images page. Check the map in the viewer.")
+    await add_photos(page, photos, require_empty=True)
     preview = page.locator("#titletextonly").filter(visible=True)
     await continue_review_step(page, "done with images", preview,
                                "Craigslist did not open the final preview. Check the images page in the viewer.")

@@ -151,7 +151,7 @@ def craigslist_prepare(request, pk):
                 photos = [photos[int(selection) - 1]]
             payload = [{"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos]
             viewer_request(key, "clphotos", {"photos": payload})
-            messages.info(request, "Files passed to Craigslist. Check that the uploads finish and the cover is first before continuing.")
+            messages.success(request, "Craigslist confirmed the image count. Check the cover and photo order before continuing.")
         else:
             raise ProviderError("Choose Prepare in the Craigslist browser, Fill approved fields, or Add approved photos.")
     except (ProviderError, ViewerError) as error:

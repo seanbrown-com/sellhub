@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from playwright.async_api import Error as PlaywrightError, async_playwright
 
 from .craigslist_page import (
-    CraigslistPageError, add_photos, advance_to_review, dashboard, fill_details, open_posting_form, posting_map,
+    CraigslistPageError, add_photos, advance_to_review, dashboard, fill_details, open_posting_form, posting_images, posting_map,
     review_publish_button, submit_review,
     verify_listing as craigslist_verify,
 )
@@ -108,7 +108,7 @@ class Viewer:
         self.profile = profile
         self.craigslist_identity = craigslist_identity
         self.craigslist_preparation = None
-        self.craigslist_map_retry = None
+        self.craigslist_stage_retry = None
         self.listing_review = None
         self.verified = False
         self.read_only = False
@@ -300,14 +300,15 @@ class Viewer:
     async def craigslist_command(self, action, data):
         if not self.craigslist_identity or (action != "verify" and not self.verified):
             raise CraigslistPageError("Verify the Craigslist seller session first.")
-        resume_map = False
+        resume_stage = False
+        paused_step = posting_map(self.page).or_(posting_images(self.page))
         if action in {"clstart", "clstage"}:
             signature = (data["draft"], data["subarea"], data["category"], self.page)
-            resume_map = (action == "clstage" and self.craigslist_map_retry == (signature, self.page.url, data["values"])
-                          and bool(await posting_map(self.page).count()))
-            if not resume_map and self.craigslist_preparation != (signature, self.page.url):
+            resume_stage = (action == "clstage" and self.craigslist_stage_retry == (signature, self.page.url, data["values"])
+                            and bool(await paused_step.count()))
+            if not resume_stage and self.craigslist_preparation != (signature, self.page.url):
                 self.craigslist_preparation = None
-                self.craigslist_map_retry = None
+                self.craigslist_stage_retry = None
                 await open_posting_form(self.page, self.craigslist_identity, data["subarea"], data["category"])
                 self.craigslist_preparation = (signature, self.page.url)
                 if action == "clstart":
@@ -332,7 +333,7 @@ class Viewer:
         if action == "verify":
             self.verified = True
             return {"identity": self.craigslist_identity, "storage": await self.context.storage_state()}
-        if action in {"clstart", "clfill", "clstage"} and not resume_map:
+        if action in {"clstart", "clfill", "clstage"} and not resume_stage:
             await fill_details(self.page, data["values"], reply_options=action != "clfill" or data.get("reply_options") is True)
             if action == "clfill" and data.get("draft"):
                 signature = (data["draft"], data["subarea"], data["category"], self.page)
@@ -340,12 +341,12 @@ class Viewer:
         elif action == "clphotos":
             await add_photos(self.page, data["photos"])
         if action == "clstage":
-            self.craigslist_map_retry = None
+            self.craigslist_stage_retry = None
             try:
                 await advance_to_review(self.page, data["values"], data["photos"])
             except CraigslistPageError:
-                if not self.page.is_closed() and await posting_map(self.page).count():
-                    self.craigslist_map_retry = (signature, self.page.url, data["values"])
+                if not self.page.is_closed() and await paused_step.count():
+                    self.craigslist_stage_retry = (signature, self.page.url, data["values"])
                 raise
         return {}
 
@@ -669,7 +670,7 @@ def make_handler(service, loop, secret):
             try:
                 result = future.result(timeout={"inbox": 48, "prepare": 40, "publish": 32,
                                                 "readback": 26, "status": 26, "clverify": 24, "clended": 24,
-                                                "clstart": 48, "clfill": 28, "clphotos": 22, "clpublish": 24,
+                                                "clstart": 48, "clfill": 28, "clphotos": 36, "clpublish": 24,
                                                 "clstage": 49}.get(match[2], 14))
             except OfferUpPageError as error:
                 self.reply(409, {"error": str(error), "code": error.code})
