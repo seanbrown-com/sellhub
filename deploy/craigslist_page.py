@@ -331,7 +331,7 @@ async def advance_to_review(page, values, photos):
         ).filter(visible=True)
         if (https_hostname(page.url) != POST_HOST or not zip_code
                 or await postal.count() != 1 or await postal.input_value() != zip_code):
-            raise CraigslistPageError("Confirm the map location and approved ZIP code in the Craigslist viewer, then retry Prepare and capture.")
+            raise CraigslistPageError("Confirm the map location and approved ZIP code in the Craigslist viewer, then return to the item and choose Preview selected again.")
         await continue_review_step(page, "continue", images_step, "Craigslist did not open the images page. Check the map in the viewer.")
     await add_photos(page, photos, require_empty=True)
     preview = page.locator("#titletextonly").filter(visible=True)
@@ -346,13 +346,34 @@ async def review_publish_button(page, values, photo_count):
     title = page.locator("#titletextonly").filter(visible=True)
     price = page.locator(".postingtitle .price").filter(visible=True)
     body = page.locator("#postingbody").filter(visible=True)
-    if any(count != 1 for count in (await button.count(), await title.count(), await price.count(), await body.count())):
+    count = await button.count()
+    if not count or any(value != 1 for value in (await title.count(), await price.count(), await body.count())):
         raise CraigslistPageError("Complete the map and photo steps, then open the final Craigslist posting preview.")
+    if count > 1:
+        same_publication = count == 2 and await button.evaluate_all("""buttons => {
+            const forms = buttons.map(button => button.form);
+            if (!forms.some(form => form?.id === 'publish_top') || !forms.some(form => form?.id === 'publish_bottom'))
+                return false;
+            const signature = (button, form) => JSON.stringify([
+                button.getAttribute('formaction') || form.action, button.getAttribute('formmethod') || form.method,
+                button.getAttribute('formenctype') || form.enctype, button.getAttribute('formtarget') || form.target,
+                Array.from(new FormData(form, button)).sort(),
+            ]);
+            return buttons.every(button => button.type === 'submit')
+                && signature(buttons[0], forms[0]) === signature(buttons[1], forms[1]);
+        }""")
+        if not same_publication:
+            raise CraigslistPageError("Craigslist showed different Publish controls. Check the final preview in the viewer.")
+        button = page.locator("#publish_top").get_by_role("button", name=label_pattern("publish")).filter(visible=True)
     if not await button.is_enabled():
         raise CraigslistPageError("Complete the requirements on Craigslist's final preview.")
-    action = await button.get_attribute("formaction") or await button.evaluate("button => button.form?.action")
-    if action and https_hostname(urljoin(page.url, action)) != POST_HOST:
-        raise CraigslistPageError("The Craigslist Publish control points outside its posting site.")
+    submission = await button.evaluate("""button => ({
+        action: button.getAttribute('formaction') || button.form?.action,
+        method: button.getAttribute('formmethod') || button.form?.method,
+    })""")
+    if (not submission.get("action") or submission.get("method", "").lower() != "post"
+            or https_hostname(urljoin(page.url, submission["action"])) != POST_HOST):
+        raise CraigslistPageError("Craigslist did not show a valid Publish form for this preview.")
     observed_price = (await price.inner_text()).strip().replace(",", "")
     normalized_body = " ".join(values["description"].split())
     if (" ".join((await title.inner_text()).split()) != " ".join(values["title"].split())
@@ -363,8 +384,9 @@ async def review_publish_button(page, values, photo_count):
     photos = await page.locator("#thumbs img, .gallery img, #iwi img, .slide img").evaluate_all(
         "images => images.map(image => image.currentSrc || image.src).filter(Boolean)",
     )
-    distinct = {re.sub(r"_\d+x\d+(?=\.[a-z]+$)", "", urlsplit(url).path) for url in photos
-                if https_hostname(url)}
+    distinct = {re.sub(r"_\d+x\d+c?(?=\.[a-z]+$)", "", urlsplit(url).path) for url in photos
+                if https_hostname(url) == "images.craigslist.org"
+                or (https_hostname(url) == POST_HOST and urlsplit(url).path.startswith("/imagepreview/"))}
     if photo_count < 1 or len(distinct) != photo_count:
         raise CraigslistPageError("Craigslist's final preview must show every approved photo before publishing.")
     return button

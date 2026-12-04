@@ -1,4 +1,5 @@
 import os
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -11,9 +12,76 @@ from PIL import Image
 
 from resale.credentials import connect
 from resale.marketplace_config import save_application
-from resale.models import Item, Listing, OperationKind
+from resale.models import BrowserWorkflowAccount, Item, Listing, OperationKind
 from resale.tasks import run_operation
 from tests.test_marketplaces import ebay_network, mocked_http
+from tests.test_workflow import priced, reviewed
+
+
+@pytest.mark.django_db(transaction=True)
+def test_browser_marketplace_reviews_refresh_in_place_and_open_larger_previews(live_server, owner, priced, monkeypatch):
+    playwright = pytest.importorskip("playwright.sync_api")
+    accounts = {
+        channel: BrowserWorkflowAccount.objects.create(owner=owner, marketplace=channel, label=channel,
+            listing_defaults={"category": "Electronics", "local_market": "Seattle", "zip_code": "98391"})
+        for channel in ("craigslist", "offerup")
+    }
+    ready = dict.fromkeys(accounts, False)
+    captures = dict.fromkeys(accounts, 0)
+    screenshot = b64encode((Path(__file__).parent / "fixtures" / "cymbal.jpg").read_bytes()).decode()
+
+    def viewer(channel, action, data):
+        if action == "reviewimage":
+            return {"image": screenshot}
+        assert action == "capturereview"
+        captures[channel] += 1
+        return {"review": f"{channel}-{captures[channel]}", "ready": ready[channel],
+                "message": "" if ready[channel] else "Finish preparing the listing in the seller browser."}
+
+    monkeypatch.setattr("resale.listing_review.browser_sellers", lambda request: accounts)
+    monkeypatch.setattr("resale.listing_review.browser_session", lambda request, entry: (accounts[entry["channel"]], entry["channel"]))
+    monkeypatch.setattr("resale.listing_review.resume_saved_viewer", lambda *args: None)
+    monkeypatch.setattr("resale.listing_review.prepare_for_review", lambda *args: None)
+    monkeypatch.setattr("resale.listing_review.viewer_request", viewer)
+
+    with playwright.sync_playwright() as tools:
+        browser = tools.chromium.launch(executable_path=os.getenv("SELLHUB_BROWSER_PATH"))
+        page = browser.new_page()
+        page.goto(live_server.url + reverse("login"))
+        page.get_by_label("Username").fill(owner.username)
+        page.get_by_label("Password").fill("test-only-book-rose")
+        page.get_by_role("button", name="Sign in").click()
+        page.goto(live_server.url + reverse("detail", args=[priced.pk]))
+        for label in ("Craigslist", "OfferUp"):
+            page.get_by_label(f"Select {label}").check()
+        page.get_by_role("button", name="Preview selected").click()
+        review = page.get_by_role("dialog", name="Review selected listings")
+        publish = review.get_by_role("button", name="Publish", exact=True)
+        playwright.expect(publish).to_be_disabled()
+        page.evaluate("document.body.dataset.stayedOnReview = 'yes'")
+
+        for label, channel in (("Craigslist", "craigslist"), ("OfferUp", "offerup")):
+            row = review.get_by_role("article").filter(has=page.get_by_role("heading", name=label, exact=True))
+            viewer_link = row.get_by_role("link", name="Interactive browser", exact=True)
+            playwright.expect(viewer_link).to_have_attribute("href", reverse("interactive_viewer", args=[accounts[channel].pk]))
+            playwright.expect(viewer_link).to_have_attribute("target", "_blank")
+            refresh = row.get_by_role("button", name="Refresh preview", exact=True)
+            thumbnail = row.get_by_role("button", name=f"Enlarge {label} preview")
+            playwright.expect(thumbnail).to_be_visible()
+            playwright.expect(refresh).to_be_enabled()
+            previous_src = thumbnail.get_by_role("img").get_attribute("src")
+            ready[channel] = True
+            refresh.click()
+            playwright.expect(thumbnail.get_by_role("img")).not_to_have_attribute("src", previous_src)
+            thumbnail.click()
+            enlarged = page.get_by_role("dialog", name=f"{label} preview", exact=True)
+            playwright.expect(enlarged.get_by_role("img")).to_be_visible()
+            enlarged.get_by_role("button", name="Close", exact=True).click()
+            playwright.expect(enlarged).to_be_hidden()
+            playwright.expect(review).to_be_visible()
+            assert page.evaluate("document.body.dataset.stayedOnReview") == "yes"
+        playwright.expect(publish).to_be_enabled()
+        browser.close()
 
 
 @pytest.mark.django_db(transaction=True)

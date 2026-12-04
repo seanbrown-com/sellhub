@@ -115,9 +115,15 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
             done_page = "https://post.craigslist.org/example/done"
             form = '<input id="PostingTitle"><textarea id="PostingBody"></textarea><input id="price">'
             active = '<h1 class="postingtitle"><span id="titletextonly">Approved item</span> <span class="price">$150</span></h1>'
-            preview = (active + '<div id="postingbody">Approved description</div>'
-                       '<div id="thumbs"><img src="https://images.craigslist.org/one_200x200.jpg"></div>'
-                       '<form action="/example/done" method="post"><button>publish</button></form>')
+            def publish_form(position):
+                return (f'<form id="publish_{position}" action="/example/done" method="post">'
+                        '<input type="hidden" name="continue" value="yes">'
+                        '<button name="go" value="Continue">publish</button></form>')
+
+            preview = (publish_form("top") + active + '<div id="postingbody">Approved description</div>'
+                       '<div id="thumbs"><img src="/imagepreview/one_50x50c.jpg"></div>'
+                       '<div class="gallery"><img src="/imagepreview/one_600x450.jpg"></div>'
+                       + publish_form("bottom"))
             status, listing = 200, active
             publishes = []
             uploads = []
@@ -171,10 +177,16 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
             status, listing = 410, "<h1>This posting has been deleted by its author.</h1>"
             assert await viewer.command("clended", {"url": PUBLIC}) == {"state": "ended", "remote_id": REMOTE, "url": PUBLIC}
             assert page.url == photos_page
-            await page.goto(preview_page)
             viewer.craigslist_preparation = ((42, "Tacoma / Pierce", "Electronics", page), details_page)
             capture = {"draft": 42, "values": values, "photo_count": 1}
             review = await viewer.command("capturereview", capture)
+            assert not review["ready"]
+            assert b64decode((await viewer.command("reviewimage", review))["image"]).startswith(b"\xff\xd8")
+            with pytest.raises(PrivateViewerError, match="Complete the map and photo steps"):
+                await viewer.command("clpublish", review)
+            await page.goto(preview_page)
+            review = await viewer.command("capturereview", capture)
+            assert review["ready"]
             screenshot = await viewer.command("reviewimage", review)
             assert b64decode(screenshot["image"]).startswith(b"\xff\xd8")
             assert not publishes
@@ -182,6 +194,11 @@ def test_craigslist_viewer_commands_against_local_browser_fixture():
             with pytest.raises(PrivateViewerError, match="marketplace preview changed"):
                 await viewer.command("clpublish", review)
             assert not publishes
+            hidden = page.locator("#publish_bottom input[name=continue]")
+            await hidden.evaluate("(input) => input.value = 'no'")
+            review = await viewer.command("capturereview", capture)
+            assert not review["ready"] and "different Publish controls" in review["message"]
+            await hidden.evaluate("(input) => input.value = 'yes'")
             review = await viewer.command("capturereview", capture)
             assert await viewer.command("clpublish", review) == {"remote_id": REMOTE, "url": PUBLIC}
             assert publishes == ["POST"]
@@ -500,7 +517,7 @@ def test_selected_craigslist_requires_its_screenshot_and_verified_readback(owner
         if action == "checkreview" and stale:
             raise ViewerError("The marketplace preview changed.")
         return {
-            "capturereview": {"review": "fixture-review"},
+            "capturereview": {"review": "fixture-review", "ready": True, "message": ""},
             "reviewimage": {"image": "/9j/"},
             "clpublish": {"remote_id": REMOTE, "url": PUBLIC},
             "clverify": {"remote_id": REMOTE, "url": PUBLIC, "state": "active"},
@@ -517,7 +534,11 @@ def test_selected_craigslist_requires_its_screenshot_and_verified_readback(owner
     owner_client.post(publish)
     assert not calls and not Listing.objects.exists()
     channel_args = [priced.pk, "craigslist"]
-    owner_client.post(reverse("capture_listing_review", args=channel_args))
+    popup = owner_client.get(reverse("listing_review", args=item_arg))
+    assert reverse("interactive_viewer", args=[account.pk]).encode() in popup.content
+    assert b"Refresh preview" in popup.content and b"Prepare and capture" not in popup.content
+    refreshed = owner_client.post(reverse("capture_listing_review", args=channel_args), {"background": "1"}).json()
+    assert refreshed["ready"] and refreshed["image"].endswith("?v=fixture-review")
     image = owner_client.get(reverse("listing_review_image", args=channel_args))
     assert image.content == b"\xff\xd8\xff" and "no-store" in image["Cache-Control"]
     stale = True

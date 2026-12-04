@@ -357,6 +357,20 @@ class Viewer:
     async def capture_listing_review(self, data):
         if not self.verified:
             raise ViewerError("Verify the seller session before capturing a listing preview.")
+        if not (craigslist_url(self.page.url) if self.craigslist_identity else offerup_url(self.page.url)):
+            raise ViewerError("Open the listing in the seller browser before capturing its preview.")
+        try:
+            await self.validate_listing_review(data)
+        except (ViewerError, CraigslistPageError, OfferUpPageError) as error:
+            message = str(error)
+        else:
+            message = ""
+        image = await self.review_image()
+        token = secrets.token_urlsafe(24)
+        self.listing_review = (token, self.page, self.page.url, image, data, message)
+        return {"review": token, "ready": not message, "message": message}
+
+    async def validate_listing_review(self, data):
         if self.craigslist_identity:
             signature = self.craigslist_preparation[0] if self.craigslist_preparation else ()
             if not signature or signature[0] != data.get("draft") or signature[-1] is not self.page:
@@ -366,16 +380,14 @@ class Viewer:
             await check_post_button(self.page, *self.prepared[2:])
         else:
             raise ViewerError("Fill this approved listing and add its photos in the viewer first.")
-        image = await self.review_image()
-        token = secrets.token_urlsafe(24)
-        self.listing_review = (token, self.page, self.page.url, image, data)
-        return {"review": token}
 
     async def checked_listing_review(self, token):
         review = self.listing_review
         if (not review or review[:3] != (token, self.page, self.page.url) or not self.verified
                 or await self.review_image() != review[3]):
             raise ViewerError("The marketplace preview changed. Capture it again before publishing.")
+        if review[5]:
+            raise ViewerError(review[5])
         return review
 
     async def command(self, action, data):

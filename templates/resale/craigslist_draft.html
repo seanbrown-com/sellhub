@@ -38,7 +38,7 @@
     </select></label>
     <div><button name="action" value="photos">Add approved photos</button></div>
   </form>
-  <p>Review the photos and location in Craigslist. Once its final preview is open, use Capture preview in Sell Hub.</p>
+  <p>Review the photos and location in Craigslist. Once its final preview is open, use Refresh preview in Sell Hub.</p>
   {% endif %}
   {% if not in_listing_review or post_pending %}
   <form method="post" action="{% url 'craigslist_register' draft.pk %}" class="flow">

@@ -4,7 +4,7 @@ from datetime import timedelta
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -176,6 +176,10 @@ def browser_session(request, entry):
     return account, key
 
 
+def review_ready(selected):
+    return all(entry["channel"] in DIRECT or entry.get("ready") for entry in selected["entries"])
+
+
 @never_cache
 def review_page(request, item_id):
     item = get_object_or_404(Item, owner=request.user, pk=item_id)
@@ -186,9 +190,39 @@ def review_page(request, item_id):
         return redirect("detail", item_id=item.pk)
     return render(request, "resale/listing_review.html", {
         "item": item, "rows": [(entry, drafts[entry["draft"]]) for entry in selected["entries"]],
-        "ready": all(entry["channel"] in DIRECT or entry.get("review") for entry in selected["entries"]),
+        "browser_channels": BROWSER_CHANNELS,
+        "ready": review_ready(selected),
         "auto_prepare": request.GET.get("prepare") == "1",
     })
+
+
+def capture_data(request, draft, account, key, photo_count):
+    if draft.channel == Channel.CRAIGSLIST:
+        return {"draft": draft.pk, "values": workflow_craigslist.approved_values(draft), "photo_count": photo_count}
+    prepared = workflow_offerup.prepared_for(request, draft, account)
+    return {"token": prepared.get("token") if prepared.get("viewer") == key else None}
+
+
+def prepare_for_review(request, draft, account, key, data):
+    if draft.channel == Channel.CRAIGSLIST:
+        if not data["values"]["zip_code"]:
+            raise ProviderError("Enter a Craigslist ZIP code in Review & confirm or Listing Setup.")
+        photos = file_payloads(draft.item, draft.snapshot["photo_ids"], draft.snapshot["photo_manifest"])
+        viewer_request(key, "clstage", {**data, "subarea": draft.snapshot.get("subarea", ""),
+                       "category": draft.snapshot["category"], "photos": [
+                           {"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos
+                       ]})
+        return
+    if data.get("token"):
+        return
+    form = workflow_offerup.PrepareOfferUpForm({
+        **{name: field.initial for name, field in workflow_offerup.FormLabels.base_fields.items() if field.initial},
+        **account.offerup_form_labels.get("form", {}), **account.listing_defaults,
+        **{name: draft.snapshot[name] for name in ("location", "location_zip") if draft.snapshot.get(name)},
+    })
+    if not form.is_valid():
+        raise ProviderError("Save the OfferUp listing location and field labels in Listing Setup.")
+    workflow_offerup.prepare_offerup(request, draft, form.cleaned_data, open_post=True)
 
 
 @require_POST
@@ -196,6 +230,7 @@ def review_page(request, item_id):
 def capture(request, item_id, channel):
     item = get_object_or_404(Item, owner=request.user, pk=item_id)
     prepare = request.POST.get("prepare") == "1"
+    entry = None
     try:
         selected, drafts = selection(request, item)
         entry = next((row for row in selected["entries"] if row["channel"] == channel and channel in BROWSER_CHANNELS), None)
@@ -208,43 +243,34 @@ def capture(request, item_id, channel):
             resume_saved_viewer(request, seller)
         account, key = browser_session(request, entry)
         draft = drafts[entry["draft"]]
-        if channel == Channel.OFFERUP:
-            prepared = workflow_offerup.prepared_for(request, draft, account)
-            if prepare and not (prepared.get("token") and prepared.get("viewer") == key):
-                form = workflow_offerup.PrepareOfferUpForm({
-                    **{name: field.initial for name, field in workflow_offerup.FormLabels.base_fields.items()
-                       if field.initial},
-                    **account.offerup_form_labels.get("form", {}), **account.listing_defaults,
-                    **{name: draft.snapshot[name] for name in ("location", "location_zip") if draft.snapshot.get(name)},
-                })
-                if not form.is_valid():
-                    raise ProviderError("Save the OfferUp listing location and field labels in Listing Setup or prepare this draft in the viewer.")
-                prepared = workflow_offerup.prepare_offerup(request, draft, form.cleaned_data, open_post=True)
-            data = {"token": prepared.get("token") if prepared.get("viewer") == key else None}
-        else:
-            data = {"draft": draft.pk, "values": workflow_craigslist.approved_values(draft),
-                    "photo_count": len(selected["photos"])}
-        try:
-            result = viewer_request(key, "capturereview", data)
-        except ViewerError:
-            if channel != Channel.CRAIGSLIST or not prepare:
-                raise
-            if not data["values"]["zip_code"]:
-                raise ProviderError("Enter a Craigslist ZIP code in Review & confirm or Listing Setup.")
-            photos = file_payloads(item, selected["photos"], draft.snapshot["photo_manifest"])
-            viewer_request(key, "clstage", {**data, "subarea": draft.snapshot.get("subarea", ""),
-                           "category": draft.snapshot["category"], "photos": [
-                               {"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos
-                           ]})
-            result = viewer_request(key, "capturereview", data)
-        entry.update(review=result["review"], viewer=key)
+        photo_count = len(selected["photos"])
+        data = capture_data(request, draft, account, key, photo_count)
+        result = viewer_request(key, "capturereview", data)
+        if prepare and not result["ready"]:
+            problem = ""
+            try:
+                prepare_for_review(request, draft, account, key, data)
+            except (ProviderError, ViewerError) as error:
+                problem = str(error)
+            result = viewer_request(key, "capturereview", capture_data(request, draft, account, key, photo_count))
+            if problem and not result["ready"]:
+                result["message"] = problem
+        entry.update(review=result["review"], viewer=key, ready=result["ready"], message=result["message"])
         request.session[SESSION_KEY] = selected
     except (ValidationError, ProviderError, ViewerError) as error:
-        messages.error(request, error.messages[0] if isinstance(error, ValidationError) else str(error))
+        problem = error.messages[0] if isinstance(error, ValidationError) else str(error)
+        if entry is not None:
+            entry.update(review="", ready=False, message=problem)
+            request.session[SESSION_KEY] = selected
+        elif request.POST.get("background") == "1":
+            return JsonResponse({"image": "", "message": problem, "ready": False}, status=409)
+        else:
+            messages.error(request, problem)
     if request.POST.get("background") == "1":
-        return HttpResponse(status=204)
+        url = reverse("listing_review_image", args=[item.pk, channel])
+        return JsonResponse({"image": url + "?v=" + entry["review"] if entry["review"] else "",
+                             "message": entry["message"], "ready": review_ready(selected)})
     return redirect("listing_review", item_id=item.pk)
-
 
 @never_cache
 def image(request, item_id, channel):
@@ -314,7 +340,7 @@ def publish(request, item_id):
                     raise ValidationError("A seller connection changed. Preview the selected marketplaces again.")
                 continue
             account, key = browser_session(request, entry)
-            if not entry.get("review") or entry.get("viewer") != key:
+            if not entry.get("ready") or not entry.get("review") or entry.get("viewer") != key:
                 raise ValidationError("Capture each browser marketplace preview before publishing.")
             viewer_request(key, "checkreview", {"review": entry["review"]})
             browser.append((entry, account, key))

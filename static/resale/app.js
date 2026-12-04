@@ -57,29 +57,57 @@ if (pageDialog) {
   pageDialog.close();
   pageDialog.showModal();
   pageDialog.addEventListener("cancel", (event) => {
+    if (event.target !== pageDialog) return;
     event.preventDefault();
     location.assign(pageDialog.querySelector("[data-return-to-item]").href);
   });
-  const preparationForms = Array.from(pageDialog.querySelectorAll("[data-prepare-listing]"));
-  if (preparationForms.length) {
-    const prepareListings = async () => {
-      const status = document.createElement("p");
-      status.setAttribute("role", "status");
-      notices.append(status);
+
+  const reviewForms = Array.from(pageDialog.querySelectorAll("[data-refresh-preview]"));
+  const publish = pageDialog.querySelector("[data-publish-review]");
+  let refreshing = false;
+
+  async function refreshPreviews(forms, prepare = false) {
+    if (refreshing) return;
+    refreshing = true;
+    publish.disabled = true;
+    reviewForms.forEach((form) => { form.querySelector("button").disabled = true; });
+    let ready = false;
+    for (const form of forms) {
+      const row = form.closest("[data-review-row]");
+      const status = row.querySelector("[data-review-status]");
+      status.hidden = false;
+      status.textContent = prepare ? "Preparing preview…" : "Refreshing preview…";
       try {
-        for (const form of preparationForms) {
-          status.textContent = "Preparing the marketplace previews…";
-          const body = new FormData(form);
-          body.set("background", "1");
-          const response = await fetch(form.action, { method: "POST", body });
-          if (response.status !== 204) throw new Error("Preview preparation was interrupted. Try preparing the listing again.");
-        }
-        location.replace(location.pathname);
+        const body = new FormData(form);
+        body.set("background", "1");
+        if (prepare) body.set("prepare", "1");
+        const response = await fetch(form.action, { method: "POST", body });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result) throw new Error(result?.message || "The preview could not be refreshed.");
+        const screenshot = row.querySelector("[data-review-screenshot]");
+        screenshot.hidden = !result.image;
+        if (result.image) row.querySelectorAll("[data-review-image]").forEach((img) => { img.src = result.image; });
+        status.textContent = result.message;
+        status.hidden = !result.message;
+        ready = result.ready;
       } catch (error) {
         status.textContent = error.message;
+        ready = false;
       }
-    };
-    prepareListings();
+    }
+    publish.disabled = !ready;
+    reviewForms.forEach((form) => { form.querySelector("button").disabled = false; });
+    refreshing = false;
+  }
+
+  reviewForms.forEach((form) => form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    refreshPreviews([form]);
+  }));
+  const automatic = reviewForms.filter((form) => form.hasAttribute("data-prepare-listing"));
+  if (automatic.length) {
+    history.replaceState(history.state, "", location.pathname);
+    refreshPreviews(automatic, true);
   }
 }
 
