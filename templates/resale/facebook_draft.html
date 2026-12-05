@@ -8,6 +8,7 @@
   <p class="preserve">{{ draft.snapshot.body }}</p>
   <p>{{ draft.snapshot.photo_ids|length }} approved photos</p>
   <p>Check your Facebook listing composer for the current location and currency, then return to the Selling tab. OpenTabs uses those location and currency settings.</p>
+  {% if viewer_account %}<p><a href="{% url 'interactive_viewer' viewer_account.pk %}" target="_blank" rel="noopener">Interactive browser</a></p>{% endif %}
   <form method="post" class="flow">{% csrf_token %}{{ form.as_p }}<div><button class="primary">Publish through OpenTabs</button></div></form>
   <p><a href="{% url 'browser_accounts' %}">Manage Facebook seller accounts</a></p>
 </section>

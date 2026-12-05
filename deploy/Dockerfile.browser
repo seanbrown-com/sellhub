@@ -1,4 +1,6 @@
-FROM python:3.13-slim-bookworm
+FROM node:22-bookworm-slim AS node
+
+FROM python:3.13-slim-bookworm AS browser
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PLAYWRIGHT_BROWSERS_PATH=/opt/playwright HOME=/tmp
 COPY requirements-browser.txt /tmp/requirements-browser.txt
@@ -14,3 +16,16 @@ RUN chmod 0755 /opt/sellhub /opt/sellhub/deploy
 USER browser
 WORKDIR /opt/sellhub
 CMD ["python", "-m", "playwright", "run-server", "--host", "0.0.0.0", "--port", "3000", "--max-clients", "1"]
+
+FROM browser AS facebook
+USER root
+COPY --from=node /usr/local /usr/local
+RUN npm install -g @opentabs-dev/cli@0.0.115 opentabs-plugin-facebook-marketplace@0.1.2 \
+    && pip install --no-cache-dir 'cryptography>=45,<49' 'httpx>=0.28,<1' \
+    && python -m playwright install chromium --no-shell \
+    && install -d -o browser -g browser -m 0700 /var/lib/sellhub-facebook
+COPY --chmod=0644 deploy/facebook_browser.py /opt/sellhub/deploy/
+USER browser
+CMD ["python", "-m", "deploy.facebook_browser"]
+
+FROM browser AS default

@@ -5,6 +5,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 import httpx
+from deploy.viewer_policy import FACEBOOK_BRIDGE, FACEBOOK_SELLING
 from django.conf import settings
 from django.views.decorators.debug import sensitive_variables
 
@@ -12,16 +13,22 @@ from .base import ProviderError
 
 
 PLUGIN = "facebook-marketplace"
-SELLING = "https://www.facebook.com/marketplace/you/selling"
+SELLING = FACEBOOK_SELLING
 ITEM_URL = "https://www.facebook.com/marketplace/item/{}/"
 CONDITIONS = (("NEW", "New"), ("USED_LIKE_NEW", "Used · Like new"),
               ("USED_GOOD", "Used · Good"), ("USED_FAIR", "Used · Fair"))
 
 
+def managed_browser():
+    return settings.FACEBOOK_MANAGED_BROWSER and settings.FACEBOOK_OPENTABS_URL.rstrip("/") == FACEBOOK_BRIDGE
+
+
 def configured():
     try:
         url = urlsplit(settings.FACEBOOK_OPENTABS_URL)
-        secure = url.scheme == "https" or (url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"})
+        secure = managed_browser() or url.scheme == "https" or (
+            url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}
+        )
         valid_port = url.port is None or url.port > 0
         return bool(secure and valid_port and url.hostname and url.username is None and url.password is None
                     and not (url.query or url.fragment)
@@ -55,6 +62,7 @@ class Facebook:
                                  headers={"Authorization": f"Bearer {settings.FACEBOOK_OPENTABS_TOKEN}"},
                                  timeout=httpx.Timeout(12, connect=3))
         self.tab = None
+        self.seller = ""
 
     def __enter__(self):
         return self
@@ -65,12 +73,16 @@ class Facebook:
     @sensitive_variables("args", "response", "result", "blocks")
     def _call(self, name, args, *, timeout=12):
         try:
-            response = self.http.post(f"/tools/{name}/call", json={"arguments": args},
+            response = self.http.post(f"/tools/{name}/call", json={"arguments": args}, headers={
+                "X-SellHub-Facebook-Seller": self.seller,
+            } if managed_browser() and self.seller else None,
                                       timeout=httpx.Timeout(timeout, connect=3))
             result = response.json()
         except (httpx.HTTPError, ValueError):
             raise ProviderError("OpenTabs could not be reached or did not return a result.", retryable=True) from None
         if not response.is_success or not isinstance(result, dict) or result.get("isError"):
+            if managed_browser() and response.status_code == 409 and isinstance(result, dict) and result.get("error"):
+                raise ProviderError(str(result["error"])[:240], status=409, retryable=True)
             raise ProviderError("OpenTabs rejected the Facebook request. Check the browser tab and plugin permissions.",
                                 status=response.status_code, retryable=response.status_code in {429, 502, 503, 504})
         if "structuredContent" in result:
@@ -136,6 +148,7 @@ class Facebook:
         detail = self.detail(anchor)
         if detail["seller_id"] != seller_id:
             raise ProviderError("The Facebook seller in the OpenTabs browser differs from the linked seller.")
+        self.seller = seller_id
         return rows, detail
 
     def selling_status(self, remote_id, title):

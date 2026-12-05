@@ -18,7 +18,7 @@ from .models import BrowserWorkflowAccount, Channel, Item, ItemStatus, Listing, 
 from .operations import IN_PROGRESS, assert_lease, end_job, enqueue, finish, locked, refresh_item, remember_id
 from .photo_manifest import file_payloads
 from .providers.base import Observation, ProviderError
-from .providers.facebook import CONDITIONS, ITEM_URL, Facebook, amount, available_for, identifier
+from .providers.facebook import CONDITIONS, ITEM_URL, Facebook, amount, available_for, identifier, managed_browser
 from .workflow_capabilities import has_attestation
 from .workflow_verification import persist_check, retry_or_review
 
@@ -71,6 +71,7 @@ def seller_inventory(request, pk):
     runs = inventory_jobs.exclude(key__startswith="facebook-catalog:")
     if request.method == "GET":
         return render(request, "resale/facebook_seller.html", {"account": account, "permitted": can_read,
+            "managed_browser": managed_browser(),
             "latest": runs.first() if can_read else None, "catalog": catalogs.first() if can_read else None})
     try:
         if not can_read:
@@ -192,7 +193,8 @@ def draft_page(request, pk):
             return redirect("detail", item_id=item.pk)
         except (ProviderError, IntegrityError) as error:
             form.add_error(None, str(error) if isinstance(error, ProviderError) else "A Facebook listing already exists.")
-    return render(request, "resale/facebook_draft.html", {"draft": draft, "form": form})
+    seller = publishing_account(request.user) if managed_browser() else None
+    return render(request, "resale/facebook_draft.html", {"draft": draft, "form": form, "viewer_account": seller})
 
 
 def guard_write(op, action, stage):

@@ -136,32 +136,31 @@ docker compose --env-file .env ps browser-viewer craigslist-egress
 
 For removal, open the seller browser from the tracked listing, remove the exact post in the Craigslist account, and click **Verify Craigslist removal**. Only an explicit Craigslist unavailability notice for that listing clears the sale cleanup as marketplace-verified. The existing owner confirmation remains available when automated verification is inconclusive. Buyer replies are handled in email and CL chat. [Craigslist removal instructions](https://www.craigslist.org/about/help/posting/modify/delete)
 
-## Facebook Marketplace with OpenTabs
+## Facebook Marketplace on Proxmox
 
-1. On a machine running Chrome, install OpenTabs using its quick start and install `opentabs-plugin-facebook-marketplace` version `0.1.2`. Use a dedicated Chrome profile for the authorized seller. Sign in to Facebook there, open the Marketplace **Selling** page, and enable the plugin in the OpenTabs side panel. Keep one ready Selling tab open and respond to any OpenTabs approval prompts. [OpenTabs Quick Start](https://opentabs.dev/docs/quick-start) · [Marketplace plugin](https://github.com/nikhilweee/opentabs-plugin-facebook-marketplace)
-2. Set the following values in the Sell Hub deployment `.env`. `SELLHUB_FACEBOOK_OPENTABS_OWNER` is your Sell Hub username. Use the OpenTabs server’s bearer token, available in its `~/.opentabs/extension/auth.json`. Both the web and worker services need access to the endpoint. For `./dev` on the OpenTabs Mac, export the same variables in the shell before starting Django and use `http://127.0.0.1:9515`. For Proxmox, use a private HTTPS reverse proxy to the loopback server on the OpenTabs host. Set the URL to the server root. [OpenTabs HTTP endpoints](https://opentabs.dev/docs/reference/mcp-server)
+The Facebook Compose overlay runs headless Chromium and OpenTabs on the same guest as Sell Hub. Only Sell Hub reaches the private bridge. Use the existing Sell Hub HTTPS site for interactive sign-in. OpenTabs has no OpenAI setup. [OpenTabs Facebook Marketplace plugin](https://github.com/nikhilweee/opentabs-plugin-facebook-marketplace)
+
+1. Upgrade the guest to the release containing `deploy/compose.facebook.yaml`. In `/opt/sellhub/.env`, append `:deploy/compose.facebook.yaml` to the existing `COMPOSE_FILE` value. If there is no `COMPOSE_FILE` value, set it to `compose.yaml:deploy/compose.facebook.yaml`.
+2. Add the following values. Use your Sell Hub login username. Generate the key on the guest with `openssl rand -hex 32` and keep it in the deployment environment file.
 
    ```dotenv
-   SELLHUB_FACEBOOK_OPENTABS_URL=https://private-opentabs.example.com
-   SELLHUB_FACEBOOK_OPENTABS_TOKEN=
-   SELLHUB_FACEBOOK_OPENTABS_OWNER=
+   SELLHUB_FACEBOOK_OPENTABS_OWNER=your_sellhub_username
+   SELLHUB_FACEBOOK_BROWSER_KEY=your_generated_key
    ```
 
-   Restrict the proxy to requests from Sell Hub’s host. Forward `Host: 127.0.0.1:9515` because OpenTabs checks the upstream host header. In an Nginx HTTPS virtual host on the OpenTabs machine, this location passes the required endpoint, keeps the bearer header, and allows the approved photo batch.
+3. Build the browser, then apply the overlay to the web and worker services.
 
-   ```nginx
-   location /tools/ {
-       client_max_body_size 32m;
-       proxy_read_timeout 120s;
-       proxy_set_header Host 127.0.0.1:9515;
-       proxy_set_header Authorization $http_authorization;
-       proxy_pass http://127.0.0.1:9515;
-   }
+   ```bash
+   cd /opt/sellhub
+   docker compose --env-file .env up -d --build --wait facebook-browser web worker
+   docker compose --env-file .env ps facebook-browser facebook-egress
    ```
 
-3. Open **Settings → Browser-based integrations → Facebook Marketplace** and add your seller. Use **Permissions** to record separate grants for inventory read, publication, and deletion. Select **Inventory → Link seller and read inventory**. Sell Hub verifies the seller using an existing listing on the Selling page. For an empty account, use the assisted listing flow for the first item. Keep one publish-enabled seller linked to the bridge.
-4. Under **Inventory**, choose **Load Facebook categories** to look up category IDs for listing setup. On the Sell Hub item, choose Facebook Marketplace and use **Edit preview** to set the category, condition, and pickup city and state. The seller’s **Listing Setup** can supply defaults. Click **Preview selected** to review the outgoing listing and its photos. Check location and USD currency in Facebook, return to the Selling tab, and confirm those details in Sell Hub before clicking **Publish**. The worker uses OpenTabs’ **Extract visible text from a page** tool to verify the exact row in **Selling** after Facebook review. Allow that read tool in OpenTabs for unattended checks. If it cannot confirm the status, use **Manage through OpenTabs** on the item. [OpenTabs browser tools](https://opentabs.dev/docs/reference/browser-tools)
-5. For removal, open **Manage through OpenTabs** on the linked item and confirm permanent deletion of the displayed listing ID. Sell Hub requires the exact delete receipt and a fresh Selling read. A lost receipt leaves the listing for manual verification. An existing assisted listing can be linked through the same page before deletion.
+4. In **Settings → Browser-based integrations → Facebook Marketplace**, add one seller. Under **Permissions**, record your authorization for inventory reads and the listing actions you intend to use. Open **Interactive browser**, sign in to Facebook, finish any verification prompts, and choose **Verify and save session**. In **Inventory**, click **Link seller and read inventory** and check that it shows one of your listings. Sell Hub uses an existing listing to establish the seller identity. An empty seller account needs its first listing posted in Facebook.
+5. Use **Inventory → Load Facebook categories** to find listing category IDs. On a Sell Hub item, use **Edit preview** for the category, condition, and pickup city and state. Check the location and USD currency in the Facebook composer using Sell Hub’s **Interactive browser**, then save the session to hand the browser back to the worker. Use **Preview selected → Publish** to submit the approved listing. Sell Hub checks the exact listing in **Selling** before adding its active badge.
+6. Watch the listing under **Marketplace listings**. If Facebook requests sign-in again, reopen the seller browser and save the session. The guest stores the session encrypted for up to 45 days or until the marketplace invalidates it. **Revoke account** clears it. For removal, use **Manage through OpenTabs** to request and verify deletion of the exact tracked listing.
+
+The optional external OpenTabs connection still uses `SELLHUB_FACEBOOK_OPENTABS_URL`, `SELLHUB_FACEBOOK_OPENTABS_TOKEN`, and `SELLHUB_FACEBOOK_OPENTABS_OWNER` when the Facebook Compose overlay is absent. [OpenTabs HTTP endpoints](https://opentabs.dev/docs/reference/mcp-server)
 
 ### Ongoing listing verification
 

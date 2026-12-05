@@ -38,7 +38,11 @@
             {% if forloop.first %}<figcaption>Cover photo</figcaption>{% endif %}</figure>
           {% endfor %}
         </div>
-        <div><a class="button" href="https://www.facebook.com/marketplace/you/selling" target="_blank" rel="noopener">Facebook Selling</a></div>
+        <div>{% if facebook_managed_browser %}
+          <a class="button" href="{% url 'interactive_viewer' entry.seller %}" target="_blank" rel="noopener">Interactive browser</a>
+        {% else %}
+          <a class="button" href="https://www.facebook.com/marketplace/you/selling" target="_blank" rel="noopener">Facebook Selling</a>
+        {% endif %}</div>
         <label class="check"><input type="checkbox" name="confirm_facebook" value="yes" form="publish-review" required>
           I checked the pickup location and USD currency in Facebook.</label>
       {% else %}<p>{{ draft.snapshot.title }} · API publication</p>{% endif %}

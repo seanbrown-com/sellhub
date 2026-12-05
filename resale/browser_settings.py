@@ -8,7 +8,7 @@ from django.views.decorators.http import require_http_methods
 
 from .drafts import CraigslistDetailsForm, FacebookListingFields
 from .models import BrowserWorkflowAccount, Channel
-from .providers.facebook import available_for as facebook_available
+from .providers.facebook import available_for as facebook_available, managed_browser
 from .workflow_offerup import PrepareOfferUpForm, ReadbackLabels
 from .workflow_viewer import craigslist_browser_enabled, live_viewer_allowed, offerup_browser_enabled
 
@@ -45,7 +45,7 @@ def facebook_integration(owner):
     if not facebook_available(owner):
         return None
     accounts = list(seller_accounts(owner).order_by("label", "pk"))
-    return {"accounts": accounts, "publishing_account": publishing_account(owner)}
+    return {"accounts": accounts, "publishing_account": publishing_account(owner), "managed_browser": managed_browser()}
 
 
 def browser_integrations(owner):

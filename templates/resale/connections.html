@@ -85,7 +85,11 @@
           <a href="{% url 'facebook_permission' account.pk %}">Permissions</a>
           <a href="{% url 'facebook_inventory' account.pk %}">Inventory</a>
           <a href="{% url 'browser_listing_setup' account.pk %}">Listing Setup</a>
+          {% if facebook_integration.managed_browser %}
+          <a href="{% url 'interactive_viewer' account.pk %}">Interactive browser</a>
+          {% else %}
           <a href="https://www.facebook.com/marketplace/you/selling" target="_blank" rel="noopener">Facebook Selling</a>
+          {% endif %}
         </div>
         <form method="post" action="{% url 'revoke_browser_account' account.pk %}">
           {% csrf_token %}<input type="hidden" name="settings" value="1"><button>Revoke account</button>
@@ -98,8 +102,7 @@
         <label>Account label <input name="label" maxlength="100" required></label><button>Add seller account</button>
       </form>
       {% else %}
-      <p>Configure the private OpenTabs bridge on your deployment to connect a Facebook seller.</p>
-      <p><a href="https://github.com/nikhilweee/opentabs-plugin-facebook-marketplace" target="_blank" rel="noopener">OpenTabs plugin setup</a></p>
+      <p>Enable the Facebook browser service on your deployment to connect a seller.</p>
       {% endif %}
     </section>
   </div>

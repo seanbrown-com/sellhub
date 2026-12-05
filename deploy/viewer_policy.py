@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 OFFERUP_HOME = "https://offerup.com/"
 CRAIGSLIST_ACCOUNT = "https://accounts.craigslist.org/login/home"
+FACEBOOK_SELLING = "https://www.facebook.com/marketplace/you/selling"
+FACEBOOK_BRIDGE = "http://facebook-browser:3001"
 CRAIGSLIST_LISTING_PATH = re.compile(r"/(?:[a-z0-9]{3}/){0,2}(?:d/[^/]+/)?(\d{5,20})\.html/?")
 OFFERUP_PHOTO_HOST = "ou-thumbor-images.s3.amazonaws.com"
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -20,6 +22,10 @@ def offerup_host(host):
 
 def craigslist_host(host):
     return bool(host and re.fullmatch(rf"(?:{DNS_LABEL}\.)?craigslist\.org", host))
+
+
+def facebook_host(host):
+    return bool(host and re.fullmatch(rf"(?:{DNS_LABEL}\.)*(?:facebook\.com|facebook\.net|fbcdn\.net|fbsbx\.com)", host))
 
 
 def https_hostname(url):

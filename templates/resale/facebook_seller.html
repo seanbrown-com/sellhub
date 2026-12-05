@@ -5,7 +5,11 @@
 <div class="page-title"><div><h1>Facebook seller inventory</h1><p class="muted">{{ account.label }}</p></div></div>
 <section class="panel flow">
   {% if permitted %}
+  {% if managed_browser %}
+  <p>Sign in and save the session in the <a href="{% url 'interactive_viewer' account.pk %}">Interactive browser</a>. Sell Hub verifies the seller using an existing listing.</p>
+  {% else %}
   <p>Leave one signed-in Marketplace <strong>Selling</strong> tab open in your OpenTabs browser. Sell Hub verifies the seller using an existing listing.</p>
+  {% endif %}
   <form method="post">{% csrf_token %}<button class="primary">{% if account.facebook_seller_id %}Refresh seller inventory{% else %}Link seller and read inventory{% endif %}</button></form>
   {% if latest %}
     <p><a href="{% url 'job' latest.pk %}">Read status</a> · {{ latest.get_state_display }}{% if latest.message %} · {{ latest.message }}{% endif %}</p>

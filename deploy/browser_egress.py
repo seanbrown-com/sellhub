@@ -6,7 +6,7 @@ import select
 import socket
 import socketserver
 
-from .viewer_policy import craigslist_host, offerup_host, offerup_upload_host
+from .viewer_policy import craigslist_host, facebook_host, offerup_host, offerup_upload_host
 
 
 def public_addresses(host):
@@ -27,6 +27,8 @@ class Relay(socketserver.StreamRequestHandler):
         marketplace = os.getenv("SELLHUB_VIEWER_MARKETPLACE", "offerup")
         if marketplace == "craigslist":
             return craigslist_host(host)
+        if marketplace == "facebook":
+            return facebook_host(host)
         return marketplace == "offerup" and bool(host) and (offerup_host(host) or host == offerup_upload_host())
 
     def handle(self):

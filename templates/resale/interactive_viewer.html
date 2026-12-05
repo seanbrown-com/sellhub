@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}Seller browser · Sell Hub{% endblock %}
 {% block content %}
-{% if account.marketplace == 'offerup' or account.marketplace == 'craigslist' %}
+{% if live %}
 <a class="back" href="{% url 'connections' %}#browser-integrations">← Browser-based integrations</a>
 {% else %}<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>{% endif %}
 <div class="page-title"><div><h1>{% if live %}{{ account.get_marketplace_display }} browser{% else %}Interactive demo browser{% endif %}</h1><p class="muted">{{ account.label }}</p></div></div>
@@ -18,19 +18,23 @@
   {% elif craigslist %}
     {% if viewer_verified %}<p class="notice success">Craigslist seller verified. Use your account dashboard to start or manage a post.</p>
     {% else %}<p class="notice">Sign in to Craigslist, then click <strong>Verify and save session</strong> below.</p>{% endif %}
+  {% elif facebook %}
+    <p class="notice">Sign in to Facebook and complete any verification prompts. Save the session to let the worker use the Selling page.</p>
   {% else %}<p>Click the seller field in the browser, send <code>demo-seller</code>, then click Sign in.</p>{% endif %}
   {% if live %}
     <form method="post" action="{% url 'save_viewer' account.pk %}">
-      <label class="check"><input type="checkbox" name="keep_for_status_checks"{% if status_checks_until %} checked{% endif %}> Keep the encrypted session for automatic listing checks for up to 45 days</label>
+      {% if not facebook %}<label class="check"><input type="checkbox" name="keep_for_status_checks"{% if status_checks_until %} checked{% endif %}> Keep the encrypted session for automatic listing checks for up to 45 days</label>{% endif %}
       {% csrf_token %}<button class="primary">Verify and save session</button>
     </form>
   {% endif %}
   <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}"{% if live %} data-browser-refresh="{% url 'viewer_frame' account.pk %}"{% endif %}>
     <div class="inline">
       {% if live %}
-      <button type="button" data-viewer-home>{% if craigslist %}Craigslist account{% else %}OfferUp home{% endif %}</button>
+      <button type="button" data-viewer-home>{% if facebook %}Facebook Selling{% elif craigslist %}Craigslist account{% else %}OfferUp home{% endif %}</button>
+      {% if not facebook %}
       <button type="button" data-viewer-tab="main">Main tab</button>
       <button type="button" data-viewer-tab="new">New tab</button>
+      {% endif %}
       <button type="button" data-viewer-full-size aria-controls="seller-preview" aria-pressed="false">Full size</button>
       {% endif %}
       <button type="button" data-viewer-back>Back</button>

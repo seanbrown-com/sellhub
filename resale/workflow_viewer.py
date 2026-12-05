@@ -19,6 +19,7 @@ from django.views.decorators.http import require_POST
 
 from .models import BrowserPermissionAttestation, BrowserWorkflowAccount, BrowserWorkflowSession, Channel
 from .providers.base import ProviderError
+from .providers.facebook import available_for as facebook_available, managed_browser
 from .workflow_capabilities import capabilities, has_attestation
 from .workflow_sessions import DEMO_COOKIE, decrypt_session, demo_cookie, demo_identity_matches, save_session
 
@@ -38,11 +39,13 @@ def offerup_browser_enabled():
 
 
 def viewer_account(request, pk, *, lock=False):
-    if not viewer_enabled():
-        raise Http404
     accounts = BrowserWorkflowAccount.objects.select_for_update() if lock else BrowserWorkflowAccount.objects
     account = get_object_or_404(accounts, pk=pk, owner=request.user)
-    if "connect" not in capabilities(account)[1] and not live_viewer_allowed(account):
+    if account.marketplace == Channel.FACEBOOK:
+        if managed_browser() and facebook_available(request.user) and not account.revoked_at and has_attestation(account, "inventory"):
+            return account
+        raise Http404
+    if not viewer_enabled() or ("connect" not in capabilities(account)[1] and not live_viewer_allowed(account)):
         raise Http404
     return account
 
@@ -79,11 +82,13 @@ def viewer_id(request, account):
 
 
 @sensitive_variables("data", "response")
-def viewer_request(key, action, data=None):
+def viewer_request(key, action, data=None, *, facebook=False):
+    url = settings.FACEBOOK_OPENTABS_URL if facebook else settings.BROWSER_VIEWER_URL
+    token = settings.FACEBOOK_OPENTABS_TOKEN if facebook else settings.BROWSER_VIEWER_KEY
     try:
         response = httpx.post(
-            f"{settings.BROWSER_VIEWER_URL.rstrip('/')}/viewers/{key}/{action}", json=data or {},
-            headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
+            f"{url.rstrip('/')}/viewers/{key}/{action}", json=data or {},
+            headers={"Authorization": "Bearer " + token},
             timeout=httpx.Timeout(
                 {"inbox": 52, "listingstatus": 42, "prepare": 42, "publish": 34, "readback": 28, "status": 28,
                  "sessionstatus": 4, "clstart": 50, "clfill": 30, "clphotos": 38, "clverify": 26, "clended": 26,
@@ -102,11 +107,20 @@ def viewer_request(key, action, data=None):
     return result
 
 
-def viewer_session_status(key):
+def viewer_session_status(key, *, facebook=False):
     try:
-        return viewer_request(key, "sessionstatus").get("verified") is True
+        result = viewer_request(key, "sessionstatus", facebook=True) if facebook else viewer_request(key, "sessionstatus")
+        return result.get("verified") is True
     except ViewerError:
         return None
+
+
+def account_viewer_request(account, key, action, data=None):
+    if account.marketplace == Channel.FACEBOOK:
+        return viewer_request(key, action, data, facebook=True)
+    if data is None:
+        return viewer_request(key, action)
+    return viewer_request(key, action, data)
 
 
 @never_cache
@@ -114,15 +128,17 @@ def interactive_viewer(request, pk):
     account = viewer_account(request, pk)
     offerup = account.marketplace == Channel.OFFERUP
     craigslist = account.marketplace == Channel.CRAIGSLIST
-    live = offerup or craigslist
+    facebook = account.marketplace == Channel.FACEBOOK
+    live = offerup or craigslist or facebook
     current = current_viewer(request, account.marketplace)
     active = current.get("account") == account.pk and bool(current.get("id"))
-    verified = viewer_session_status(current["id"]) if live and active else None
+    verified = (viewer_session_status(current["id"], facebook=True) if facebook
+                else viewer_session_status(current["id"])) if live and active else None
     saved = getattr(account, "browser_session", None)
     now = timezone.now()
     return render(request, "resale/interactive_viewer.html", {
         "account": account, "active": active and (not live or verified is not None), "offerup": offerup,
-        "craigslist": craigslist, "live": live,
+        "craigslist": craigslist, "facebook": facebook, "live": live,
         "viewer_verified": verified, "viewer_needs_resume": live and active and verified is None,
         "can_pick": offerup_viewer_allowed(account, "publish"),
         "can_resume": live and bool(saved and saved.remote_identity and saved.expires_at > now),
@@ -179,31 +195,36 @@ def open_viewer(request, pk):
 
 @sensitive_variables("data", "saved")
 def start_viewer(request, account, *, profile="", craigslist="", saved=None):
+    facebook = account.marketplace == Channel.FACEBOOK
     viewers = request.session.get("marketplace_viewers", {})
     old = viewers.pop(account.marketplace, None)
     legacy = request.session.get("browser_viewer", {})
-    if not old and not viewers:
+    if not facebook and not old and not viewers:
         old = legacy
     if old and old.get("id"):
         request.session["marketplace_viewers"] = viewers
         if legacy == old:
             request.session.pop("browser_viewer", None)
         try:
-            viewer_request(old["id"], "close")
+            account_viewer_request(account, old["id"], "close")
         except ViewerError:
             pass
     key = uuid.uuid4().hex
-    if craigslist:
+    if facebook:
+        viewer_request(key, "start", {"account": account.pk}, facebook=True)
+    elif craigslist:
         data = {"craigslist_identity": craigslist}
     else:
         data = {"profile": profile} if profile else {"cookie": demo_cookie(account)}
-    if saved:
-        data["storage"] = decrypt_session(account, saved)
-    viewer_request(key, "start", data)
+    if not facebook:
+        if saved:
+            data["storage"] = decrypt_session(account, saved)
+        viewer_request(key, "start", data)
     current = {"account": account.pk, "id": key, "profile": profile or craigslist}
     viewers[account.marketplace] = current
     request.session["marketplace_viewers"] = viewers
-    request.session["browser_viewer"] = current
+    if not facebook:
+        request.session["browser_viewer"] = current
     return key
 
 
@@ -230,7 +251,8 @@ def resume_saved_viewer(request, account):
 def viewer_frame(request, pk):
     account = viewer_account(request, pk)
     try:
-        result = viewer_request(viewer_id(request, account), "frame")
+        key = viewer_id(request, account)
+        result = account_viewer_request(account, key, "frame")
         return HttpResponse(b64decode(result["image"]), content_type="image/jpeg")
     except ViewerError as error:
         return JsonResponse({"error": str(error), "code": error.code}, status=409)
@@ -255,7 +277,8 @@ def viewer_control(request, pk):
     if data["action"] == "pick" and not offerup_viewer_allowed(account, "publish"):
         raise Http404
     try:
-        result = viewer_request(key, data["action"], {field: value for field, value in data.items() if field != "action"})
+        payload = {field: value for field, value in data.items() if field != "action"}
+        result = account_viewer_request(account, key, data["action"], payload)
         if data["action"] == "pick":
             return JsonResponse({"label": result["label"]})
         return HttpResponse(b64decode(result["image"]), content_type="image/jpeg")
@@ -269,6 +292,17 @@ def viewer_control(request, pk):
 def save_viewer(request, pk):
     account = viewer_account(request, pk)
     key = viewer_id(request, account)
+    if account.marketplace == Channel.FACEBOOK:
+        try:
+            with transaction.atomic():
+                account = viewer_account(request, pk, lock=True)
+                viewer_request(key, "verify", {"seller": account.facebook_seller_id}, facebook=True)
+        except ViewerError as error:
+            messages.error(request, str(error))
+            return redirect("interactive_viewer", pk=pk)
+        close_viewer_session(request, account, remote=False)
+        messages.success(request, "Facebook session saved. Link the seller and read inventory.")
+        return redirect("facebook_inventory", pk=pk)
     try:
         result = viewer_request(key, "verify")
         state = result["storage"]
@@ -306,16 +340,16 @@ def save_viewer(request, pk):
     return redirect("interactive_viewer", pk=pk) if profile else redirect("browser_accounts")
 
 
-def close_viewer_session(request, account):
+def close_viewer_session(request, account, *, remote=True):
     key = current_viewer(request, account.marketplace).get("id")
     viewers = request.session.get("marketplace_viewers", {})
     viewers.pop(account.marketplace, None)
     request.session["marketplace_viewers"] = viewers
     if request.session.get("browser_viewer", {}).get("id") == key:
         request.session.pop("browser_viewer", None)
-    if key:
+    if key and remote:
         try:
-            viewer_request(key, "close")
+            account_viewer_request(account, key, "close")
         except ViewerError:
             # The private viewer also reaps idle and expired contexts.
             pass
@@ -327,6 +361,6 @@ def close_viewer(request, pk):
     account = viewer_account(request, pk)
     viewer_id(request, account)
     close_viewer_session(request, account)
-    if account.marketplace in {Channel.CRAIGSLIST, Channel.OFFERUP}:
+    if account.marketplace in {Channel.CRAIGSLIST, Channel.OFFERUP, Channel.FACEBOOK}:
         return redirect("/connections/#browser-integrations")
     return redirect("browser_accounts")

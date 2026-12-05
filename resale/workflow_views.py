@@ -15,7 +15,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from .models import BrowserWorkflowAccount, DemoMarketplaceListing, Item, Operation, OperationKind, OperationState
+from .models import BrowserWorkflowAccount, Channel, DemoMarketplaceListing, Item, Operation, OperationKind, OperationState
 from .models import WorkflowActivation, WorkflowDefinition, WorkflowVersion
 from .operations import IN_PROGRESS, enqueue
 from .providers.base import ProviderError
@@ -27,8 +27,8 @@ from .workflow_schema import (
     validate_document, workflow_digest,
 )
 from .workflow_sessions import revoke_account, view_expires_at
-from .providers.facebook import available_for as facebook_opentabs_available
-from .workflow_viewer import craigslist_browser_enabled, live_viewer_allowed, viewer_enabled
+from .providers.facebook import available_for as facebook_opentabs_available, managed_browser
+from .workflow_viewer import ViewerError, craigslist_browser_enabled, live_viewer_allowed, viewer_enabled, viewer_request
 from .workflow_upload import APPROVED_PHOTOS, UPLOAD_CONSTRAINTS, default_upload
 
 
@@ -353,6 +353,12 @@ def add_browser_account(request):
 def revoke_browser_account(request, pk):
     account = get_object_or_404(BrowserWorkflowAccount, pk=pk, owner=request.user)
     revoke_account(account)
+    if account.marketplace == Channel.FACEBOOK and managed_browser() and facebook_opentabs_available(request.user):
+        try:
+            viewer_request(uuid.uuid4().hex, "reset", {"account": account.pk}, facebook=True)
+        except ViewerError:
+            messages.warning(request, "The account was revoked. The Facebook browser could not clear its saved session. "
+                             "Retry when the browser is available.")
     return redirect("/connections/#browser-integrations") if request.POST.get("settings") == "1" else redirect("browser_accounts")
 
 

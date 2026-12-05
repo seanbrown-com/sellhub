@@ -664,7 +664,7 @@ class ViewerService:
         return await viewer.command(action, data)
 
 
-def make_handler(service, loop, secret):
+def make_handler(service, loop, secret, *, bridge_tools=()):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
@@ -686,6 +686,31 @@ def make_handler(service, loop, secret):
             given = self.headers.get("Authorization", "")
             if not hmac.compare_digest(given.encode(), secret):
                 self.reply(403, {})
+                return
+            tool = re.fullmatch(r"/tools/([a-z_\-]+)/call", self.path)
+            if tool and tool[1] in bridge_tools:
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    limit = 28 * 1024 * 1024 if tool[1].endswith("__create_listing") else 8192
+                    if not 0 < size <= limit:
+                        raise ValueError
+                    data = json.loads(self.rfile.read(size))
+                    if not isinstance(data, dict) or not isinstance(data.get("arguments"), dict):
+                        raise ValueError
+                except (ValueError, OSError, RecursionError):
+                    self.reply(400, {"error": "Invalid marketplace tool request."})
+                    return
+                seller = self.headers.get("X-SellHub-Facebook-Seller", "")
+                future = asyncio.run_coroutine_threadsafe(service.call_tool(tool[1], data, seller), loop)
+                try:
+                    status, result = future.result(timeout=120)
+                except ViewerError as error:
+                    self.reply(409, {"error": str(error)})
+                except Exception:
+                    future.cancel()
+                    self.reply(502, {"error": "The private OpenTabs bridge could not complete that operation."})
+                else:
+                    self.reply(status, result)
                 return
             match = re.fullmatch(r"/viewers/([a-f0-9]{32})/([a-z]+)", self.path)
             try:

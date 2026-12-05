@@ -19,7 +19,7 @@ from .models import Channel, Connection, Item, Listing, ListingDraft, Operation,
 from .operations import approve_publish
 from .photo_manifest import file_payloads
 from .providers.base import ProviderError
-from .providers.facebook import CONDITIONS as FACEBOOK_CONDITIONS
+from .providers.facebook import CONDITIONS as FACEBOOK_CONDITIONS, managed_browser
 from .workflow_verification import POST_KEYS, UNRESOLVED_POST, schedule_after_submit
 from .workflow_viewer import ViewerError, current_viewer, live_viewer_allowed, resume_saved_viewer, viewer_request
 
@@ -209,6 +209,7 @@ def review_page(request, item_id):
     return render(request, "resale/listing_review.html", {
         "item": item, "rows": rows,
         "browser_channels": BROWSER_CHANNELS,
+        "facebook_managed_browser": managed_browser(),
         "ready": review_ready(selected),
         "auto_prepare": request.GET.get("prepare") == "1",
     })
