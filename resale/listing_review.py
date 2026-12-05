@@ -25,6 +25,7 @@ from .workflow_viewer import ViewerError, current_viewer, live_viewer_allowed, r
 
 
 SESSION_KEY = "listing_review"
+REVIEW_CHANNELS = (*BROWSER_CHANNELS, Channel.FACEBOOK)
 
 
 def connections_for(owner):
@@ -72,8 +73,9 @@ def rows_for(request, item, connections):
         initial = drafts[channel].snapshot if channel in drafts else draft_values(item, channel, connection)
         allowed = eligibility(item, channel) and channel not in open_listings and not has_pending_post(item, channel)
         account = "Manual completion" if channel in GUIDED else str(connection.account if channel in DIRECT else connection.label)
+        mode = "preview" if channel in REVIEW_CHANNELS else "api" if channel in DIRECT else "manual"
         yield {"channel": channel, "account": account,
-               "environment": connection.environment if channel in DIRECT else "", "allowed": allowed,
+               "environment": connection.environment if channel in DIRECT else "", "allowed": allowed, "mode": mode,
                "form": DraftForm(channel, prefix=channel, initial=initial), "current": open_listings.get(channel)}
 
 
@@ -133,11 +135,36 @@ def reviewing_draft(request, draft):
                for entry in request.session.get(SESSION_KEY, {}).get("entries", []))
 
 
+def queue_api_publications(item, drafts):
+    api_ids = [draft.pk for draft in drafts if draft.channel in DIRECT]
+    if api_ids:
+        approve_publish(item, api_ids)
+    return bool(api_ids)
+
+
+def start_manual_posting(item, drafts):
+    guided_drafts = [draft for draft in drafts if draft.channel in GUIDED]
+    for draft in guided_drafts:
+        assisted_marketplaces.start_handoff(item, draft)
+    return bool(guided_drafts)
+
+
+def publication_result(request, item, api_queued, manual_started):
+    if api_queued:
+        messages.info(request, "API publication queued. Active marketplaces appear after verification.")
+    if manual_started:
+        return redirect(reverse("detail", args=[item.pk]) + "#channels")
+    return redirect("dashboard")
+
+
 def begin(request, item):
     chosen = set(request.POST.getlist("marketplace"))
     sellers = publishing_accounts(request, connections_for(item.owner))
     if not chosen or not chosen <= sellers.keys():
         raise ValidationError("Select at least one available marketplace.")
+    needs_review = chosen.intersection(REVIEW_CHANNELS)
+    if not needs_review and request.POST.get("intent") != "publish":
+        raise ValidationError("Select the marketplaces and use the publishing button on the item page.")
     photo_ids = list(item.photos.values_list("pk", flat=True))
     drafts = []
     for channel in Channel:
@@ -158,11 +185,17 @@ def begin(request, item):
         draft.snapshot = {**draft.snapshot, **checked}
         draft.save(update_fields=["snapshot", "approved_at"])
         drafts.append(draft)
-    browsers_to_approve = [draft.pk for draft in drafts if draft.channel not in DIRECT and not draft.approved_at]
-    if browsers_to_approve:
-        approve_publish(item, browsers_to_approve)
+    drafts_to_approve = [draft.pk for draft in drafts if draft.channel not in DIRECT and not draft.approved_at]
+    if drafts_to_approve:
+        approve_publish(item, drafts_to_approve)
         for draft in drafts:
             draft.refresh_from_db()
+    if not needs_review:
+        api_queued = queue_api_publications(item, drafts)
+        manual_started = start_manual_posting(item, drafts)
+        if request.session.get(SESSION_KEY, {}).get("item") == str(item.pk):
+            request.session.pop(SESSION_KEY)
+        return publication_result(request, item, api_queued, manual_started)
     request.session[SESSION_KEY] = {"item": str(item.pk), "revision": item.revision, "photos": photo_ids, "entries": [
         {"draft": draft.pk, "channel": draft.channel, "seller": getattr(sellers[draft.channel], "pk", None),
          "digest": draft_digest(draft)}
@@ -176,6 +209,8 @@ def selection(request, item):
     selected = request.session.get(SESSION_KEY, {})
     if selected.get("item") != str(item.pk) or selected.get("revision") != item.revision or item.frozen:
         raise ValidationError("Select marketplaces again after reviewing the current item.")
+    if not any(entry["channel"] in REVIEW_CHANNELS for entry in selected["entries"]):
+        raise ValidationError("Select the marketplaces and use the publishing button on the item page.")
     if list(item.photos.values_list("pk", flat=True)) != selected["photos"]:
         raise ValidationError("The item photos changed. Preview the selected marketplaces again.")
     drafts = item.drafts.in_bulk(entry["draft"] for entry in selected["entries"])
@@ -212,6 +247,8 @@ def review_page(request, item_id):
         return redirect("detail", item_id=item.pk)
     rows = []
     for entry in selected["entries"]:
+        if entry["channel"] not in REVIEW_CHANNELS:
+            continue
         draft = drafts[entry["draft"]]
         if entry["channel"] == Channel.FACEBOOK:
             entry = {**entry, "condition_label": dict(FACEBOOK_CONDITIONS).get(draft.snapshot.get("condition_code"))}
@@ -219,8 +256,8 @@ def review_page(request, item_id):
     return render(request, "resale/listing_review.html", {
         "item": item, "rows": rows,
         "browser_channels": BROWSER_CHANNELS,
-        "guided_channels": GUIDED,
-        "guided_only": all(entry["channel"] in GUIDED for entry in selected["entries"]),
+        "api_channels": [Channel(entry["channel"]).label for entry in selected["entries"] if entry["channel"] in DIRECT],
+        "manual_channels": [Channel(entry["channel"]).label for entry in selected["entries"] if entry["channel"] in GUIDED],
         "facebook_managed_browser": managed_browser(),
         "ready": review_ready(selected),
         "auto_prepare": request.GET.get("prepare") == "1",
@@ -382,17 +419,13 @@ def publish(request, item_id):
         with transaction.atomic():
             item = Item.objects.select_for_update().get(owner=request.user, pk=item.pk)
             selected, drafts = selection(request, item)
-            api_ids = [draft.pk for draft in drafts.values() if draft.channel in DIRECT]
-            guided_drafts = [draft for draft in drafts.values() if draft.channel in GUIDED]
-            if api_ids:
-                approve_publish(item, api_ids)
+            api_queued = queue_api_publications(item, drafts.values())
             if facebook:
                 account = workflow_facebook.seller_accounts(request.user).select_for_update().filter(pk=facebook["seller"]).first()
                 draft = drafts[facebook["draft"]]
                 workflow_facebook.queue_publication(item, draft, account, draft.snapshot["condition_code"], draft.snapshot["location"])
-            for draft in guided_drafts:
-                assisted_marketplaces.start_handoff(item, draft)
-            if api_ids or facebook:
+            manual_started = start_manual_posting(item, drafts.values())
+            if api_queued or facebook:
                 from .tasks import notify_worker
                 notify_worker()
         request.session.pop(SESSION_KEY, None)
@@ -405,12 +438,9 @@ def publish(request, item_id):
                     publish_craigslist(request, draft, entry, account, key)
             except (ProviderError, ViewerError, IntegrityError) as error:
                 messages.error(request, f"{draft.get_channel_display()} needs review. {error}")
-        if api_ids:
-            messages.info(request, "API publication queued. Active marketplaces appear after verification.")
         if facebook:
             messages.info(request, "Facebook publication queued. Sell Hub will check the listing in Selling.")
-        if guided_drafts:
-            return redirect(reverse("detail", args=[item.pk]) + "#channels")
+        return publication_result(request, item, api_queued, manual_started)
     except (ValidationError, ProviderError, ViewerError, IntegrityError) as error:
         messages.error(request, error.messages[0] if isinstance(error, ValidationError) else
                        "A matching listing or attempt already exists." if isinstance(error, IntegrityError) else str(error))

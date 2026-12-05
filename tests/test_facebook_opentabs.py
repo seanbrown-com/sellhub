@@ -2,9 +2,11 @@ import json
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 from django.urls import reverse
 from django.utils import timezone
 
+from resale.credentials import connect
 from resale.models import BrowserWorkflowAccount, Listing, ListingDraft, ListingState, Operation, OperationKind, OperationState
 from resale.providers.base import ProviderError
 from resale.providers.facebook import Facebook, ITEM_URL, SELLING
@@ -170,6 +172,33 @@ def test_facebook_runs_from_settings_and_selected_listing_review(owner_client, p
     assert listing.state == ListingState.ACTIVE and listing.verification_source == "marketplace"
     assert sum(name.endswith("__create_listing") for name, _ in bridge.calls) == 1
     assert b'aria-label="Active marketplaces"' in owner_client.get(reverse("dashboard")).content
+
+
+@pytest.mark.django_db
+def test_mixed_selection_reviews_only_the_browser_listing(owner_client, priced, linked_seller, settings):
+    settings.MARKETPLACE_KEYS = [Fernet.generate_key().decode()]
+    connect(priced.owner, "reverb", "sandbox", "123", {"access_token": "test-token"}, [], {"shop_slug": "test-music"})
+    defaults = {"category": "246810", "condition_code": "USED_GOOD", "location": "Auburn, WA"}
+    owner_client.post(reverse("browser_listing_setup", args=[linked_seller.pk]), defaults)
+    owner_client.post(reverse("edit_listing_preview", args=[priced.pk, "reverb"]), {
+        "reverb-title": "Reverb-specific copy", "reverb-body": "Approved description", "reverb-price": "155",
+        "reverb-category": "1234", "reverb-condition_code": "used-good", "reverb-shipping_profile": "1",
+    })
+    item_args = [priced.pk]
+    review = reverse("listing_review", args=item_args)
+    selection = {"marketplace": ["facebook", "reverb", "depop"], "intent": "preview"}
+    assert owner_client.post(reverse("preview_selected", args=item_args), selection).url == review
+    popup = owner_client.get(review).content
+    assert b"Auburn, WA" in popup
+    assert b"Publish also queues Reverb" in popup and b"Reverb-specific copy" not in popup
+    assert b"Publish also starts manual posting for Depop" in popup
+    publish = reverse("publish_review", args=item_args)
+    assert owner_client.post(publish).url == review
+    assert not priced.operations.filter(kind=OperationKind.PUBLISH).exists()
+    assert owner_client.post(publish, {"confirm_facebook": "yes"}).url == reverse("detail", args=item_args) + "#channels"
+    assert priced.operations.filter(kind=OperationKind.PUBLISH, browser_account=linked_seller).exists()
+    assert priced.operations.get(kind=OperationKind.PUBLISH, listing__channel="reverb").state == OperationState.QUEUED
+    assert priced.operations.get(kind=OperationKind.PUBLISH, listing__channel="depop").state == OperationState.MANUAL
 
 
 @pytest.mark.django_db

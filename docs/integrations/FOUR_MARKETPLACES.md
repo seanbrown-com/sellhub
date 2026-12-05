@@ -38,8 +38,8 @@ The Django checkout is the implementation repository. The local Sell Hub referen
 
 ## Try the handoff
 
-1. In an item with confirmed facts, pricing and photos, select the destinations and choose **Preview selected**. Edit each marketplace preview first if needed.
-2. Choose **Start manual posting**. Each marketplace gets a pending card under **Marketplace listings**. Open its seller composer, copy the reviewed fields, and expand the photo ZIP to upload the numbered JPEGs.
+1. In an item with confirmed facts, pricing and photos, use **Edit preview** for any marketplace-specific changes. Select your destinations and choose **Start manual posting**. The button becomes **Publish and start manual posting** when you add API listings. If you select any browser listings, choose **Preview selected**, then **Publish**.
+2. Each guided marketplace gets a pending card under **Marketplace listings**. Open its seller composer, copy the reviewed fields, and expand the photo ZIP to upload the numbered JPEGs.
 3. Check the live listing in your seller account. Paste its public URL into Sell Hub and confirm the asking price. If the submission is uncertain, leave the attempt pending until you've checked your account. The active status is labeled as owner reported.
 4. Use **Record marketplace status** on a linked listing. A seller-confirmed sale opens removal tasks for the other listings. Open an exact listing from its task and confirm removal only after checking its marketplace status.
 

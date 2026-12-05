@@ -21,12 +21,9 @@ pytestmark = pytest.mark.django_db
 
 def start_handoff(client, item, channels):
     selection = reverse("preview_selected", args=[item.pk])
-    review = reverse("listing_review", args=[item.pk])
-    publish = reverse("publish_review", args=[item.pk])
-    assert client.post(selection, {"marketplace": channels}).url == review
-    page = client.get(review)
-    assert page.status_code == 200 and b"Start manual posting" in page.content
-    assert client.post(publish).url == reverse("detail", args=[item.pk]) + "#channels"
+    assert client.post(selection, {"marketplace": channels, "intent": "publish"}).url == (
+        reverse("detail", args=[item.pk]) + "#channels"
+    )
 
 
 def save_listing(client, item, listing, **values):
@@ -70,7 +67,7 @@ def test_guided_channels_prepare_then_wait_for_owner_evidence(owner_client, pric
     save_listing(owner_client, priced, listing, confirm="")
     listing.refresh_from_db()
     assert not listing.remote_id and listing.state == ListingState.PENDING
-    owner_client.post(reverse("preview_selected", args=[priced.pk]), {"marketplace": [channel]})
+    owner_client.post(reverse("preview_selected", args=[priced.pk]), {"marketplace": [channel], "intent": "publish"})
     assert priced.listings.filter(channel=channel).count() == 1
     save_listing(owner_client, priced, listing, url=PUBLIC_URLS[channel] + "?tracking=removed")
     save_listing(owner_client, priced, listing)

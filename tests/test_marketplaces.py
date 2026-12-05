@@ -14,7 +14,7 @@ from resale.inbox import rows, save_inbox
 from resale.marketplace_config import application_credentials, save_application, select_environment
 from resale.models import (
     Channel, Connection, Item, Listing, ListingDraft, ListingState, MarketplaceOAuthConfig,
-    Operation, OperationKind, Sale,
+    Operation, OperationKind, OperationState, Sale,
 )
 from resale.openai_config import configuration_for as openai_configuration_for
 from resale.operations import approve_publish, mark_sold
@@ -32,14 +32,17 @@ def encryption(settings):
     settings.MARKETPLACE_KEYS = [Fernet.generate_key().decode()]
 
 
-def setup_direct(item, channel, encryption, **snapshot):
-    account = "123"
+def direct_connection(item, channel):
     if channel in {Channel.EBAY, Channel.ETSY}:
         environment = "sandbox" if channel == Channel.EBAY else "production"
         save_application(item.owner_id, channel, environment, client_id="app-key", client_secret="app-secret")
     defaults = {"shop_slug": "test-music"} if channel == Channel.REVERB else {}
-    conn = connect(item.owner, channel, "sandbox" if channel != Channel.ETSY else "production",
-                   account, {"access_token": "provider-secret"}, [], defaults)
+    return connect(item.owner, channel, "sandbox" if channel != Channel.ETSY else "production",
+                   "123", {"access_token": "provider-secret"}, [], defaults)
+
+
+def setup_direct(item, channel, encryption, **snapshot):
+    direct_connection(item, channel)
     draft = ListingDraft.objects.create(item=item, channel=channel, revision=item.revision, snapshot={
         "title": "Cymbal", "body": "Condition confirmed by owner", "price": "150.00", "reviewed": True,
         "category": "12345", "condition_code": "USED_VERY_GOOD", "aspects": {"Brand": ["Zildjian"]},
@@ -265,6 +268,33 @@ def test_publish_requires_approval_connection_attributes_and_floor(owner_client,
     owner_client.post(reverse("edit_draft", args=[priced.pk, draft.pk]), {**invalid, "ebay-aspects": '{"Brand": ["Zildjian"]}'})
     owner_client.post(reverse("publish", args=[priced.pk]), {"draft": [draft.pk]})
     assert Listing.objects.count() == 1
+
+
+@pytest.mark.parametrize(("channel", "fields"), [
+    (Channel.EBAY, {"condition_code": "USED_GOOD", "aspects": '{"Brand": ["Zildjian"]}', "location": "warehouse",
+                    "fulfillment": "111", "payment": "222", "return_policy": "333"}),
+    (Channel.REVERB, {"condition_code": "used-good", "shipping_profile": "1"}),
+    (Channel.ETSY, {"shipping_profile": "1", "processing_profile": "2", "eligibility": "vintage",
+                    "who_made": "someone_else", "when_made": "1990s"}),
+])
+def test_api_only_publishes_edited_copy_and_all_photos_without_review(owner_client, priced, encryption, channel, fields):
+    connection = direct_connection(priced, channel)
+    item_args = [priced.pk]
+    details = {"title": "Marketplace title", "body": "Approved description", "price": "155", "category": "1234", **fields}
+    owner_client.post(reverse("edit_listing_preview", args=[priced.pk, channel]), {
+        f"{channel}-{name}": value for name, value in details.items()
+    })
+    selection = reverse("preview_selected", args=item_args)
+    assert owner_client.post(selection, {"marketplace": channel}).url == reverse("detail", args=item_args)
+    assert not priced.listings.exists()
+    assert owner_client.post(selection, {"marketplace": channel, "intent": "publish"}).url == reverse("dashboard")
+    listing = priced.listings.get()
+    assert listing.connection == connection and listing.state == ListingState.PUBLISHING
+    assert listing.draft.snapshot["title"] == details["title"] and listing.draft.snapshot["body"] == details["body"]
+    assert listing.draft.snapshot["photo_ids"] == list(priced.photos.values_list("pk", flat=True))
+    assert not listing.remote_id
+    assert listing.operations.get(kind=OperationKind.PUBLISH).state == OperationState.QUEUED
+    assert owner_client.get(reverse("listing_review", args=item_args)).url == reverse("detail", args=item_args)
 
 
 def ebay_network(draft, *, before_publish=None, fail_end=False, sold_quantity=0):

@@ -50,6 +50,28 @@ document.addEventListener("click", (event) => {
   if (event.target.closest("[data-dialog-close]")) event.target.closest("dialog")?.close();
 });
 
+const marketplaceSelection = document.getElementById("preview-selection");
+if (marketplaceSelection) {
+  const submitButton = marketplaceSelection.elements.intent;
+  const checkboxes = Array.from(marketplaceSelection.elements).filter((field) => field.name === "marketplace");
+
+  function updateMarketplaceAction() {
+    const modes = new Set(checkboxes.filter((checkbox) => checkbox.checked && !checkbox.disabled)
+      .map((checkbox) => checkbox.dataset.marketplaceMode));
+    submitButton.disabled = modes.size === 0;
+    submitButton.value = modes.has("preview") ? "preview" : "publish";
+    if (!modes.size) submitButton.textContent = "Select marketplaces";
+    else if (modes.has("preview")) submitButton.textContent = "Preview selected";
+    else if (modes.has("api") && modes.has("manual")) submitButton.textContent = "Publish and start manual posting";
+    else if (modes.has("api")) submitButton.textContent = "Publish selected";
+    else submitButton.textContent = "Start manual posting";
+  }
+
+  checkboxes.forEach((checkbox) => checkbox.addEventListener("change", updateMarketplaceAction));
+  window.addEventListener("pageshow", updateMarketplaceAction);
+  updateMarketplaceAction();
+}
+
 const pageDialog = document.querySelector("[data-page-dialog]");
 if (pageDialog) {
   const notices = pageDialog.querySelector("[data-review-notices]");

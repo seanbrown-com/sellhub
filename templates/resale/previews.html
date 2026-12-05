@@ -5,7 +5,7 @@
   {% for row in listing_rows %}
   <div class="marketplace-row">
     <label class="check"><input type="checkbox" name="marketplace" form="preview-selection" value="{{ row.channel }}"
-      aria-label="Select {{ row.channel.label }}" {% if not row.allowed %}disabled{% endif %}> {{ row.channel.label }}</label>
+      aria-label="Select {{ row.channel.label }}" data-marketplace-mode="{{ row.mode }}" {% if not row.allowed %}disabled{% endif %}> {{ row.channel.label }}</label>
     <small>{{ row.account }}{% if row.environment %} · {{ row.environment|capfirst }}{% endif %}{% if row.current %} · {{ row.current.get_state_display }}{% endif %}</small>
     {% if row.allowed %}<button type="button" class="text-button" data-dialog-open="preview-{{ row.channel }}">Edit preview</button>
     {% elif row.channel == 'offerup' and row.current.browser_account_id %}<a href="{% url 'offerup_listing' row.current.pk %}">View tracked OfferUp listing</a>{% endif %}
@@ -19,7 +19,7 @@
     </form>
   </dialog>{% endif %}
   {% endfor %}
-  <div><button class="primary" type="submit" form="preview-selection">Preview selected</button></div>
+  <div><button class="primary" type="submit" form="preview-selection" name="intent" value="preview" disabled>Select marketplaces</button></div>
   {% elif not item.frozen and not item.ask %}<p>Confirm the asking price and minimum to prepare listings.</p>
   {% elif not item.frozen %}<p>Connect a marketplace in Settings to prepare a listing.</p>{% endif %}
   {% if not item.frozen and item.ask %}

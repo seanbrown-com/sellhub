@@ -28,10 +28,6 @@
             {% csrf_token %}<button type="submit">Refresh preview</button>
           </form>
         </div>
-      {% elif entry.channel in guided_channels %}
-        <p><strong>{{ draft.snapshot.title }}</strong></p>
-        <p>{{ draft.snapshot.body|linebreaksbr }}</p>
-        <p>Manual completion · {{ draft.snapshot.photo_ids|length }} approved photos</p>
       {% elif entry.channel == 'facebook' %}
         <p><strong>{{ draft.snapshot.title }}</strong> · {{ entry.condition_label }} · {{ draft.snapshot.location }}</p>
         <p>{{ draft.snapshot.body|linebreaksbr }}</p>
@@ -49,11 +45,13 @@
         {% endif %}</div>
         <label class="check"><input type="checkbox" name="confirm_facebook" value="yes" form="publish-review" required>
           I checked the pickup location and USD currency in Facebook.</label>
-      {% else %}<p>{{ draft.snapshot.title }} · API publication</p>{% endif %}
+      {% endif %}
     </article>
     {% endfor %}
+    {% if api_channels %}<p class="muted">Publish also queues {{ api_channels|join:", " }} for publication.</p>{% endif %}
+    {% if manual_channels %}<p class="muted">Publish also starts manual posting for {{ manual_channels|join:", " }}.</p>{% endif %}
     <form method="post" action="{% url 'publish_review' item.pk %}" id="publish-review">
-      {% csrf_token %}<button type="submit" class="primary" data-publish-review {% if not ready %}disabled{% endif %}>{% if guided_only %}Start manual posting{% else %}Publish{% endif %}</button>
+      {% csrf_token %}<button type="submit" class="primary" data-publish-review {% if not ready %}disabled{% endif %}>Publish</button>
     </form>
   </dialog>
 </div>
