@@ -126,5 +126,6 @@ CELERY_TASK_TIME_LIMIT = 240
 CELERY_BEAT_SCHEDULE = {
     "recover-durable-operations": {"task": "resale.tasks.dispatch_due", "schedule": 15},
     "schedule-browser-inboxes": {"task": "resale.tasks.schedule_browser_inboxes", "schedule": 60},
+    "schedule-browser-verifications": {"task": "resale.tasks.schedule_browser_verifications", "schedule": 60},
     "purge-expired-browser-data": {"task": "resale.tasks.cleanup_browser_data", "schedule": 300},
 }

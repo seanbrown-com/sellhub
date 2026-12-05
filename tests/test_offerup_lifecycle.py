@@ -48,7 +48,7 @@ def test_offerup_edits_and_mark_sold_require_exact_readback(owner_client, owner,
     assert listing.price == priced.ask
 
     sold = owner_client.post(reverse("mark_sold", args=[priced.pk]), {})
-    assert b"Verify in OfferUp browser" in owner_client.get(sold.url).content
+    assert b"Manage OfferUp listing" in owner_client.get(sold.url).content
     ending = listing.operations.get(kind=OperationKind.END)
     assert ending.state == OperationState.MANUAL
     BrowserPermissionAttestation.objects.create(account=account, action="end", granted=True, recorded_by=owner)

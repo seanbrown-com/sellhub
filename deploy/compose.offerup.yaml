@@ -6,9 +6,6 @@ services:
   worker:
     environment:
       SELLHUB_OFFERUP_VIEWER_ENABLED: "1"
-      SELLHUB_BROWSER_VIEWER_URL: http://browser-viewer:3001/
-      SELLHUB_BROWSER_VIEWER_KEY: ${SELLHUB_BROWSER_VIEWER_KEY:?Set a private browser viewer key}
-    networks: [viewer_control]
 
   beat:
     environment:

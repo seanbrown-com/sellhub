@@ -20,6 +20,7 @@ from .operations import approve_publish
 from .photo_manifest import file_payloads
 from .providers.base import ProviderError
 from .providers.facebook import CONDITIONS as FACEBOOK_CONDITIONS
+from .workflow_verification import POST_KEYS, UNRESOLVED_POST, schedule_after_submit
 from .workflow_viewer import ViewerError, current_viewer, live_viewer_allowed, resume_saved_viewer, viewer_request
 
 
@@ -48,8 +49,8 @@ def browser_sellers(request):
 
 
 def has_pending_post(item, channel):
-    prefix = workflow_craigslist.POST_KEY_PREFIX if channel == Channel.CRAIGSLIST else workflow_offerup.POST_KEY_PREFIX
-    return channel in BROWSER_CHANNELS and item.operations.filter(key__startswith=prefix, state=OperationState.PENDING).exists()
+    return channel in POST_KEYS and item.operations.filter(key__startswith=POST_KEYS[channel],
+                                                          state__in=UNRESOLVED_POST).exists()
 
 
 def publishing_accounts(request, connections):
@@ -320,26 +321,22 @@ def publish_craigslist(request, draft, entry, account, key):
             raise ProviderError("Check the approved draft and any pending Craigslist attempt before submitting.")
         operation, _ = Operation.objects.update_or_create(key=f"{workflow_craigslist.POST_KEY_PREFIX}{draft.pk}", defaults={
             "owner": request.user, "item": item, "browser_account": account, "kind": OperationKind.PUBLISH,
-            "revision": item.revision, "state": OperationState.PENDING, "next_at": None,
+            "revision": item.revision, "state": OperationState.PENDING, "next_at": timezone.now() + timedelta(seconds=40),
             "lease_until": timezone.now() + timedelta(seconds=40),
-            "write_checkpoint": "craigslist_publish_requested", "message": "Verify the exact live listing in Craigslist.",
+            "write_checkpoint": "craigslist_publish_requested", "message": "Craigslist verification queued.",
+            "payload": {"profile": account.craigslist_identity, "submitted_at": timezone.now().isoformat()},
         })
     if Item.objects.filter(pk=item.pk, status__in=Item.FROZEN).exists():
-        Operation.objects.filter(pk=operation.pk).update(state=OperationState.CANCELED, lease_until=None,
+        Operation.objects.filter(pk=operation.pk).update(state=OperationState.CANCELED, lease_until=None, next_at=None,
             write_checkpoint="", message="The item was frozen before the Craigslist post started.")
         raise ProviderError("The item was frozen before the Craigslist post started.")
-    result = viewer_request(key, "clpublish", {"review": entry["review"]})
-    if result:
-        Operation.objects.filter(pk=operation.pk, state=OperationState.PENDING).update(payload=result)
-        if result.get("url"):
-            try:
-                workflow_craigslist.register_listing(request, draft, result["remote_id"], result["url"])
-            except (ProviderError, ViewerError, IntegrityError):
-                pass
-            else:
-                messages.success(request, "Craigslist publication verified and tracked.")
-                return
-    messages.info(request, "Craigslist submission started. Verify the live listing after any Craigslist confirmation prompts.")
+    try:
+        receipt = viewer_request(key, "clpublish", {"review": entry["review"]})
+    except ViewerError:
+        schedule_after_submit(operation)
+        raise
+    schedule_after_submit(operation, receipt)
+    messages.info(request, "Craigslist submission started. Sell Hub will check Postings for the live listing.")
 
 
 @require_POST
@@ -393,7 +390,7 @@ def publish(request, item_id):
         if api_ids:
             messages.info(request, "API publication queued. Active marketplaces appear after verification.")
         if facebook:
-            messages.info(request, "Facebook publication queued. After Facebook review, confirm buyer visibility from the item.")
+            messages.info(request, "Facebook publication queued. Sell Hub will check the listing in Selling.")
     except (ValidationError, ProviderError, ViewerError, IntegrityError) as error:
         messages.error(request, error.messages[0] if isinstance(error, ValidationError) else
                        "A matching listing or attempt already exists." if isinstance(error, IntegrityError) else str(error))

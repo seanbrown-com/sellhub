@@ -7,6 +7,7 @@ from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from django.conf import settings
 from django.core import signing
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_variables
@@ -18,6 +19,7 @@ from .workflow_capabilities import require_capability
 
 DEMO_COOKIE = "sellhub_demo_seller"
 SESSION_AGE = timedelta(hours=2)
+STATUS_CHECK_SESSION_AGE = timedelta(days=45)
 VIEW_AGE = timedelta(minutes=5)
 RECORDING_AGE = timedelta(minutes=20)
 SIGNING_SALT = "sellhub.demo.browser.identity.v1"
@@ -59,12 +61,13 @@ def demo_identity_matches(cookie_header, account):
 
 
 @sensitive_variables("state")
-def save_session(account, state, *, remote_identity=""):
+def save_session(account, state, *, remote_identity="", keep_for_status_checks=False):
     now = timezone.now()
     BrowserWorkflowSession.objects.update_or_create(account=account, defaults={
         "encrypted_state": session_cipher(account).encrypt(json.dumps(state).encode()).decode(),
         "remote_identity": remote_identity,
         "verified_at": now, "expires_at": now + SESSION_AGE,
+        "status_checks_until": now + STATUS_CHECK_SESSION_AGE if keep_for_status_checks else None,
     })
 
 
@@ -97,7 +100,9 @@ def revoke_account(account):
 
 def purge_expired_browser_data():
     now = timezone.now()
-    BrowserWorkflowSession.objects.filter(expires_at__lte=now).delete()
+    BrowserWorkflowSession.objects.filter(expires_at__lte=now).filter(
+        Q(status_checks_until__isnull=True) | Q(status_checks_until__lte=now),
+    ).delete()
     previews = Operation.objects.filter(state=OperationState.VERIFIED, payload__result__preview__isnull=False)
     previews.filter(kind=OperationKind.DEMO_OPEN, created_at__lte=now - VIEW_AGE).update(payload={})
     previews.filter(kind=OperationKind.DEMO_RECORD, recording__created_at__lte=now - RECORDING_AGE).update(payload={})

@@ -2,11 +2,12 @@
 import json
 import re
 from base64 import b64decode
+from datetime import datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from urllib.parse import urljoin, urlsplit
 
-from .viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing, https_hostname
+from .viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing, craigslist_public_url, https_hostname
 
 
 EMAIL = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}", re.I)
@@ -31,7 +32,9 @@ VISIBLE_TEXT_NODES = """elements => elements.flatMap(element => {
 
 
 class CraigslistPageError(Exception):
-    pass
+    def __init__(self, message, code="verification_failed"):
+        super().__init__(message)
+        self.code = code
 
 
 def label_pattern(label):
@@ -46,6 +49,10 @@ def seller_fingerprint(email):
 async def dashboard(page, fingerprint):
     response = await page.goto(CRAIGSLIST_ACCOUNT, wait_until="domcontentloaded", timeout=8_000)
     actual = urlsplit(page.url)
+    if response and response.status in {401, 403}:
+        raise CraigslistPageError("Craigslist needs your attention. Sign in again in the browser viewer.", "auth_expired")
+    if actual.hostname == ACCOUNT_HOST and actual.path.rstrip("/") == "/login":
+        raise CraigslistPageError("Sign in again to Craigslist in the browser viewer.", "auth_expired")
     if (response is None or not response.ok or actual.hostname != ACCOUNT_HOST
             or actual.path.rstrip("/") != "/login/home"):
         raise CraigslistPageError("Open your Craigslist account dashboard and complete any sign-in prompts.")
@@ -53,8 +60,8 @@ async def dashboard(page, fingerprint):
         page.get_by_role("button", name=re.compile(r"^log\s*out$", re.I)),
     )
     if not await logout.filter(visible=True).count():
-        raise CraigslistPageError("Sign in to Craigslist before using the seller workflow.")
-    account_labels = page.locator("header, h1, h2, #accountEmail, .account-email, .account-info")
+        raise CraigslistPageError("Sign in to Craigslist before using the seller workflow.", "auth_expired")
+    account_labels = page.locator("header, h1, h2, #accountEmail, .account-email, .account-info, a[href='/login/home']")
     candidates = set(EMAIL.findall("\n".join(await account_labels.evaluate_all(VISIBLE_TEXT_NODES))))
     if not candidates:
         # Older versions render the account address as plain text next to the sign-out control.
@@ -398,26 +405,139 @@ async def submit_review(page, values, photo_count):
     result = craigslist_listing(page.url)
     if result:
         return {"remote_id": result[0], "url": result[1]}
+    url = craigslist_public_url(page.url)
+    if url:
+        return {"url": url}
     links = await page.locator("a[href]").evaluate_all("links => links.map(link => link.href)")
-    matches = {target for link in links if (target := craigslist_listing(link))}
+    matches = {target for link in links if (target := craigslist_public_url(link))}
     if len(matches) == 1:
-        remote_id, url = matches.pop()
-        return {"remote_id": remote_id, "url": url}
+        url = matches.pop()
+        target = craigslist_listing(url)
+        return {"remote_id": target[0], "url": url} if target else {"url": url}
     return {}
 
 
-async def verify_listing(dashboard_page, page, fingerprint, url, *, title=None, price=None):
+def normalized_copy(text):
+    return " ".join(text.split())
+
+
+async def posting_rows(page):
+    return await page.locator("table.accthp_postings tbody tr:visible").evaluate_all("""rows =>
+        rows.slice(0, 500).map(row => ({
+            id: row.querySelector('td.postingID')?.innerText.trim(),
+            status: row.querySelector('td.status')?.innerText.trim(),
+            expires: row.querySelector('td.expdate')?.innerText.trim(),
+            title: row.querySelector('td.title')?.innerText.trim(),
+            url: row.querySelector('td.title a')?.href,
+        }))
+    """)
+
+
+async def confirms_post_copy(page, row, expected):
+    response = await page.goto(row["url"], wait_until="domcontentloaded", timeout=8_000)
+    title = page.locator("#titletextonly:visible")
+    price = page.locator(".postingtitle .price:visible")
+    body = page.locator("#postingbody:visible")
+    if (response is None or not response.ok or not craigslist_public_url(page.url)
+            or any(count != 1 for count in (await title.count(), await price.count(), await body.count()))):
+        return False
+    ids = await page.locator(".postinginfo:visible").all_inner_texts()
+    path_id = (craigslist_listing(page.url) or ("", ""))[0]
+    if path_id != row["id"] and not any(text.strip().casefold() == f'post id: {row["id"]}' for text in ids):
+        return False
+    amount = (await price.inner_text()).strip().replace(",", "")
+    if (normalized_copy(await title.inner_text()) != normalized_copy(expected["title"])
+            or not re.fullmatch(r"\$\d+(?:\.\d{1,2})?", amount)
+            or Decimal(amount[1:]) != Decimal(expected["price"])):
+        return False
+    if not expected.get("submitted_at"):
+        return True
+    # An older unrelated post with identical copy cannot resolve a receipt-less attempt.
+    times = await page.locator(".postinginfo time[datetime]").evaluate_all(
+        "times => times.map(time => time.getAttribute('datetime'))",
+    )
+    try:
+        dates = [datetime.fromisoformat(value) for value in times]
+        submitted = datetime.fromisoformat(expected["submitted_at"])
+    except ValueError:
+        return False
+    public_body = await body.evaluate("""body => {
+        const copy = body.cloneNode(true);
+        copy.querySelectorAll('.print-information').forEach(el => el.remove());
+        return copy.textContent;
+    }""")
+    return (submitted.utcoffset() is not None and bool(dates) and all(date.utcoffset() is not None for date in dates)
+            and submitted - timedelta(minutes=2) <= min(dates) <= submitted + timedelta(days=2)
+            and normalized_copy(public_body) == normalized_copy(expected["description"]))
+
+
+async def posting_status(page, fingerprint, target):
+    await dashboard(page, fingerprint)
+    rows = [row for row in await posting_rows(page) if re.fullmatch(r"\d{5,20}", row.get("id", ""))]
+    if target.get("remote_id"):
+        rows = [row for row in rows if row["id"] == target["remote_id"]]
+    elif target.get("url"):
+        rows = [row for row in rows if craigslist_public_url(row.get("url", "")) == target["url"]]
+    else:
+        # Limit public reads to recent attempts with the same visible title and price.
+        title = normalized_copy(target["title"])
+        rows = [row for row in rows if row.get("title", "").startswith(title + " - $")]
+        if len(rows) > 2:
+            return {}
+    matches = []
+    for row in rows:
+        status = row.get("status", "").casefold()
+        expires = row.get("expires", "").strip().casefold()
+        if status == "expired" or expires == "expired":
+            state = "expired"
+        elif status in {"deleted", "removed", "flagged"}:
+            state = "removed"
+        elif status == "active" and re.fullmatch(r"\d+\s+(?:days?|hours?|minutes?)|<\s*1\s+day", expires):
+            state = "active"
+        else:
+            continue
+        url = craigslist_public_url(row.get("url", "")) or target.get("url", "")
+        if not url or (not target.get("remote_id") and not target.get("url") and state != "active"):
+            continue
+        if state == "active" and target.get("title") and not await confirms_post_copy(page, {**row, "url": url}, target):
+            continue
+        matches.append({"remote_id": row["id"], "url": url, "state": state})
+    if len(matches) == 1:
+        return matches[0]
+    if not matches and target.get("remote_id") and craigslist_public_url(target.get("url", "")):
+        # Older posts may drop out of the default Postings table.
+        url = target["url"]
+        response = await page.goto(url, wait_until="domcontentloaded", timeout=8_000)
+        if (response and response.status in {200, 404, 410} and craigslist_public_url(page.url) == url
+                and not await page.locator("#titletextonly").count()):
+            for heading in await page.get_by_role("heading").all_inner_texts():
+                if UNAVAILABLE.fullmatch(heading.strip()):
+                    state = "expired" if "expired" in heading.casefold() else "removed"
+                    return {"remote_id": target["remote_id"], "url": url, "state": state}
+    return {}
+
+
+async def verify_listing(dashboard_page, page, fingerprint, url, *, title=None, price=None, remote_id=""):
     target = craigslist_listing(url)
-    if not target:
+    canonical_url = craigslist_public_url(url)
+    if not canonical_url:
         raise CraigslistPageError("Enter the full public Craigslist listing URL.")
-    remote_id, canonical_url = target
+    if not target and title is not None:
+        observed = await posting_status(dashboard_page, fingerprint, {"url": canonical_url, "title": title, "price": price})
+        if observed.get("state") == "active":
+            return observed
+        raise CraigslistPageError("The exact public listing link is missing from this Craigslist seller dashboard.")
+    if target:
+        remote_id = target[0]
+    elif not re.fullmatch(r"\d{5,20}", remote_id):
+        raise CraigslistPageError("The exact Craigslist posting ID is required.")
     await dashboard(dashboard_page, fingerprint)
     if title is not None:
         links = await dashboard_page.locator("a[href]").evaluate_all("links => links.map(link => link.href)")
         if not any(craigslist_listing(urljoin(dashboard_page.url, link)) == target for link in links):
             raise CraigslistPageError("The exact public listing link is missing from this Craigslist seller dashboard.")
     response = await page.goto(canonical_url, wait_until="domcontentloaded", timeout=8_000)
-    if response is None or craigslist_listing(page.url) != target:
+    if response is None or craigslist_public_url(page.url) != canonical_url:
         raise CraigslistPageError("Craigslist did not load the exact public listing URL.")
     title_field = page.locator("#titletextonly")
     if title is None:

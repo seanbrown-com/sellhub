@@ -5,6 +5,12 @@ services:
       SELLHUB_BROWSER_VIEWER_KEY: ${SELLHUB_BROWSER_VIEWER_KEY:?Set a private browser viewer key}
     networks: [viewer_control]
 
+  worker:
+    environment:
+      SELLHUB_BROWSER_VIEWER_URL: http://browser-viewer:3001/
+      SELLHUB_BROWSER_VIEWER_KEY: ${SELLHUB_BROWSER_VIEWER_KEY:?Set a private browser viewer key}
+    networks: [viewer_control]
+
   browser-viewer:
     build:
       context: .

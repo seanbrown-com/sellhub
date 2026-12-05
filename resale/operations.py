@@ -278,11 +278,11 @@ def delay(op):
 
 
 @transaction.atomic
-def finish(op, state, message="", observation=None, listing_state=None, *, result=None):
+def finish(op, state, message="", observation=None, listing_state=None, *, result=None, retry_at=None):
     item, current = locked(op.pk)
     assert_lease(current, op)
     current.state, current.message, current.lease, current.lease_until = state, message[:300], None, None
-    current.next_at = delay(op) if state == OperationState.PENDING else None
+    current.next_at = (retry_at or delay(op)) if state == OperationState.PENDING else None
     fields = ["state", "message", "lease", "lease_until", "next_at"]
     if result is not None:
         current.payload = {**current.payload, "result": result}

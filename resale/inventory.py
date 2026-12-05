@@ -44,6 +44,8 @@ def audit(item, action, *, actor=None, source="owner", **details):
 
 
 def check_edit(item, version=None):
+    from .workflow_verification import standalone_posts
+
     if item.frozen:
         raise ValidationError("This item is frozen.")
     if version is not None and item.version != version:
@@ -52,6 +54,8 @@ def check_edit(item, version=None):
         OperationState.QUEUED, OperationState.RUNNING, OperationState.PENDING,
     ]).exists():
         raise ValidationError("Wait for publication to finish before editing this item.")
+    if standalone_posts().filter(item=item, state=OperationState.MANUAL).exists():
+        raise ValidationError("Resolve the unverified marketplace post before editing the approved item.")
 
 
 def invalidate(item, *, review=False):

@@ -138,6 +138,34 @@ class Facebook:
             raise ProviderError("The Facebook seller in the OpenTabs browser differs from the linked seller.")
         return rows, detail
 
+    def selling_status(self, remote_id, title):
+        remote_id = identifier(remote_id)
+        path = f"/marketplace/item/{remote_id}"
+        exact = f':is(a[href$="{path}"], a[href*="{path}/"], a[href*="{path}?"])'
+        selector = (f':is(article, li, tr, [role="article"], [role="row"], [role="listitem"])'
+                    f':not([hidden], [aria-hidden="true"], [hidden] *, [aria-hidden="true"] *):has({exact})'
+                    f':not(:has(a[href*="/marketplace/item/"]:not({exact})))')
+        result = self._call("browser_get_tab_content", {"tabId": self.tab, "selector": selector, "maxLength": 2000})
+        if (not isinstance(result, dict) or str(result.get("url", "")).split("?", 1)[0].rstrip("/") != SELLING
+                or not isinstance(result.get("content"), str) or len(result["content"]) >= 2000):
+            return ""
+        lines = {" ".join(line.casefold().split()) for line in result["content"].splitlines() if line.strip()}
+        normalized_title = " ".join(title.casefold().split())
+        if normalized_title not in lines:
+            return ""
+        lines.discard(normalized_title)
+        negative = {"pending", "under review", "in review", "draft", "hidden", "not approved", "unavailable",
+                    "sold", "expired", "archived", "removed"}
+        states = {line.split(" · ", 1)[0] for line in lines}
+        status = states & negative
+        if len(status) == 1 and (closed := next(iter(status))) in {"sold", "expired", "archived", "removed"}:
+            return "ended" if closed == "archived" else closed
+        if not status and states & {"active", "available"} and not any(
+            re.search(r"\b(under review|in review|not approved|unavailable)\b", line) for line in lines
+        ):
+            return "active"
+        return ""
+
     def categories(self):
         if self.tab is None:
             self._select_tab()

@@ -15,16 +15,17 @@ from playwright.async_api import Error as PlaywrightError, async_playwright
 
 from .craigslist_page import (
     CraigslistPageError, add_photos, advance_to_review, dashboard, fill_details, open_posting_form, posting_images, posting_map,
-    review_publish_button, submit_review,
+    posting_status, review_publish_button, submit_review,
     verify_listing as craigslist_verify,
 )
 from .offerup_inbox import extract_inbox
 from .offerup_page import (
     OfferUpPageError, check_page, check_post_button, listing_identity, open_posting_dialog, pick_form_label, prepare_listing, submit_listing, verify_listing,
-    verify_status,
+    my_items_status, signed_in_profile, verify_status,
 )
 from .viewer_policy import (
-    CRAIGSLIST_ACCOUNT, OFFERUP_HOME, craigslist_url, https_hostname, offerup_upload_host, offerup_url, profile_identity,
+    CRAIGSLIST_ACCOUNT, OFFERUP_HOME, craigslist_url, https_hostname, offerup_status_query, offerup_upload_host,
+    offerup_url, profile_identity,
 )
 
 DEMO_VIEWPORT = {"width": 800, "height": 480}
@@ -165,35 +166,14 @@ class Viewer:
             # Load the server-rendered account state with the current browser session.
             # The page event handler runs after the viewer lock is released.
             page = await self.context.new_page()
-            response = await page.goto(OFFERUP_HOME, wait_until="domcontentloaded", timeout=8_000)
-            await check_page(page, response)
-            if response is None or not response.ok or offerup_verification_surface(page.url) != "account menu":
-                raise ViewerError("OfferUp did not return its home page for account verification.")
-            profile_id = await page.evaluate("""() => {
-                const scripts = document.querySelectorAll('script#__NEXT_DATA__[type="application/json"]');
-                if (scripts.length !== 1) return '';
-                let data;
-                try {
-                    data = JSON.parse(scripts[0].textContent);
-                } catch {
-                    return '';
-                }
-                const state = data?.props?.pageProps?.initialApolloState;
-                const ref = state?.ROOT_QUERY?.me?.__ref;
-                if (typeof ref !== 'string' || !/^User:[0-9]{1,32}$/.test(ref)) return '';
-                const user = state[ref];
-                if (user?.__typename !== 'User') return '';
-                const id = Number.isSafeInteger(user.id) ? String(user.id) : user.id;
-                return typeof id === 'string' && `User:${id}` === ref ? id : '';
-            }""")
-            if not profile_id or offerup_verification_surface(page.url) != "account menu":
-                raise ViewerError("Sell Hub could not confirm the signed-in OfferUp account. Sign in and try again.")
-            return profile_identity(OFFERUP_HOME + "p/" + profile_id)
+            return await signed_in_profile(page)
         except PlaywrightError:
             raise ViewerError("OfferUp did not finish loading for account verification. Try again.") from None
         except OfferUpPageError as error:
             if error.code == "site_rate_limit":
                 self.resume_after = time.monotonic() + 60
+            elif error.code == "account_profile":
+                raise ViewerError(str(error)) from None
             raise
         finally:
             try:
@@ -323,7 +303,8 @@ class Viewer:
                     if action == "clverify":
                         return await craigslist_verify(check, public, self.craigslist_identity, data["url"],
                                                        title=data["title"], price=data["price"])
-                    return await craigslist_verify(check, public, self.craigslist_identity, data["url"])
+                    return await craigslist_verify(check, public, self.craigslist_identity, data["url"],
+                                                   remote_id=data.get("remote_id", ""))
                 finally:
                     await public.close()
             await dashboard(check, self.craigslist_identity)
@@ -538,6 +519,7 @@ class ViewerService:
         self.viewers = {}
         self.lock = asyncio.Lock()
         self.inbox_lock = asyncio.Lock()
+        self.status_lock = asyncio.Lock()
 
     async def read_inbox(self, data):
         if self.inbox_lock.locked():
@@ -570,6 +552,47 @@ class ViewerService:
             finally:
                 await context.close()
 
+    async def listing_status(self, data):
+        if self.status_lock.locked():
+            raise ViewerError("The private listing verifier is busy. The check will retry.")
+        async with self.status_lock:
+            marketplace, identity = data["marketplace"], data["identity"]
+            if marketplace == "craigslist" and re.fullmatch(r"[a-f0-9]{64}", identity):
+                proxy = os.environ.get("CRAIGSLIST_VIEWER_PROXY")
+                allowed, read_status = craigslist_url, posting_status
+            elif marketplace == "offerup" and identity and profile_identity(identity) == identity:
+                proxy = os.environ.get("OFFERUP_VIEWER_PROXY")
+                allowed, read_status = offerup_url, my_items_status
+            else:
+                raise ViewerError("The saved seller binding could not be verified.")
+            if not proxy:
+                raise ViewerError("The private marketplace browser is unavailable.")
+            context = await self.browser.new_context(
+                service_workers="block", accept_downloads=False, storage_state=data["storage"],
+                viewport=OFFERUP_VIEWPORT, proxy={"server": proxy},
+            )
+
+            async def only_reads(route):
+                request = route.request
+                query = (marketplace == "offerup" and request.method == "POST"
+                         and offerup_status_query(request.url, request.post_data))
+                if allowed(request.url) and (request.method in {"GET", "HEAD", "OPTIONS"} or query):
+                    await route.continue_()
+                else:
+                    await route.abort()
+
+            async def close_socket(socket):
+                await socket.close()
+
+            try:
+                await context.route("**/*", only_reads)
+                await context.route_web_socket("**/*", close_socket)
+                page = await context.new_page()
+                page.set_default_timeout(2_500)
+                return await read_status(page, identity, data["target"])
+            finally:
+                await context.close()
+
     async def expire(self):
         while True:
             await asyncio.sleep(10)
@@ -581,6 +604,8 @@ class ViewerService:
                             await viewer.context.close()
 
     async def request(self, key, action, data):
+        if action == "listingstatus":
+            return await self.listing_status(data)
         if action == "inbox":
             return await self.read_inbox(data)
         if action == "start":
@@ -666,7 +691,7 @@ def make_handler(service, loop, secret):
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = {"prepare": 28 * 1024 * 1024, "clphotos": 28 * 1024 * 1024,
-                         "inbox": 512 * 1024, "start": 512 * 1024, "clfill": 64 * 1024, "clstart": 64 * 1024,
+                         "inbox": 512 * 1024, "listingstatus": 512 * 1024, "start": 512 * 1024, "clfill": 64 * 1024, "clstart": 64 * 1024,
                          "capturereview": 64 * 1024, "clstage": 28 * 1024 * 1024}.get(
                     match[2] if match else "", 4096,
                 )
@@ -680,13 +705,13 @@ def make_handler(service, loop, secret):
                 return
             future = asyncio.run_coroutine_threadsafe(service.request(*match.groups(), data), loop)
             try:
-                result = future.result(timeout={"inbox": 48, "prepare": 40, "publish": 32,
+                result = future.result(timeout={"inbox": 48, "listingstatus": 38, "prepare": 40, "publish": 32,
                                                 "readback": 26, "status": 26, "clverify": 24, "clended": 24,
                                                 "clstart": 48, "clfill": 28, "clphotos": 36, "clpublish": 24,
                                                 "clstage": 49}.get(match[2], 14))
-            except OfferUpPageError as error:
+            except (OfferUpPageError, CraigslistPageError) as error:
                 self.reply(409, {"error": str(error), "code": error.code})
-            except (ViewerError, CraigslistPageError) as error:
+            except ViewerError as error:
                 self.reply(409, {"error": str(error)})
             except Exception:
                 future.cancel()

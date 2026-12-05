@@ -11,7 +11,7 @@ from deploy.browser_egress import Relay
 from deploy.craigslist_page import CraigslistPageError, add_photos, select_condition, seller_fingerprint
 from deploy.viewer_policy import CRAIGSLIST_ACCOUNT, craigslist_listing
 from resale.drafts import craigslist_details
-from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Item, ItemStatus, Listing, ListingDraft, ListingState, OperationKind, OperationState
+from resale.models import BrowserPermissionAttestation, BrowserWorkflowAccount, Item, ItemStatus, Listing, ListingDraft, ListingState, Operation, OperationKind, OperationState
 from resale.workflow_sessions import save_session
 from resale.workflow_viewer import ViewerError
 from tests.test_workflow import priced, reviewed
@@ -525,6 +525,7 @@ def test_selected_craigslist_requires_its_screenshot_and_verified_readback(owner
 
     monkeypatch.setattr("resale.listing_review.viewer_request", viewer)
     monkeypatch.setattr("resale.workflow_craigslist.viewer_request", viewer)
+    monkeypatch.setattr("resale.tasks.notify_worker", lambda: None)
     item_arg = [priced.pk]
     assert owner_client.post(reverse("preview_selected", args=item_arg), {"marketplace": "craigslist"}).url.endswith("?prepare=1")
     draft = ListingDraft.objects.get(item=priced, channel="craigslist")
@@ -546,6 +547,20 @@ def test_selected_craigslist_requires_its_screenshot_and_verified_readback(owner
     assert "clpublish" not in calls and not Listing.objects.exists()
     stale = False
     assert owner_client.post(publish).url == reverse("dashboard")
+    op = Operation.objects.get(kind="publish")
+    assert op.next_at and not Listing.objects.exists()
+    assert b"Verification of Craigslist post in progress" in owner_client.get(
+        reverse("progress", args=item_arg),
+    ).content
+    from resale.tasks import run_operation
+
+    def check_listing(key, action, data):
+        assert action == "listingstatus" and data["identity"] == IDENTITY
+        assert data["target"]["remote_id"] == REMOTE
+        return {"remote_id": REMOTE, "url": PUBLIC, "state": "active"}
+
+    monkeypatch.setattr("resale.workflow_verification.viewer_request", check_listing)
+    run_operation.run(str(op.pk))
     listing = Listing.objects.get()
     assert listing.remote_id == REMOTE and listing.state == ListingState.ACTIVE
     assert listing.operations.get().state == OperationState.VERIFIED

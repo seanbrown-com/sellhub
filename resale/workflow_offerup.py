@@ -22,10 +22,11 @@ from .operations import end_job, refresh_item
 from .providers.base import ProviderError
 from .photo_manifest import file_payloads
 from .workflow_inventory import inventory_snapshot
+from .workflow_verification import POST_KEYS, UNRESOLVED_POST, schedule_after_submit
 from .workflow_viewer import ViewerError, current_viewer, offerup_browser_enabled, offerup_viewer_allowed, viewer_request, viewer_session_status
 
 
-POST_KEY_PREFIX = "offerup-browser-post:"
+POST_KEY_PREFIX = POST_KEYS[Channel.OFFERUP]
 
 
 class FormLabels(forms.Form):
@@ -109,11 +110,11 @@ def readback_defaults(account):
 
 
 def pending_post(draft):
-    return draft.item.operations.filter(key=f"{POST_KEY_PREFIX}{draft.pk}", state=OperationState.PENDING).first()
+    return draft.item.operations.filter(key=f"{POST_KEY_PREFIX}{draft.pk}", state__in=UNRESOLVED_POST).first()
 
 
 def can_clear_post(posting):
-    return (not posting.payload.get("remote_id")
+    return (posting.state in {OperationState.PENDING, OperationState.MANUAL} and not posting.payload.get("remote_id")
             and (posting.lease_until is None or posting.lease_until <= timezone.now()))
 
 
@@ -142,7 +143,7 @@ def offerup_draft(request, pk):
     prepared = prepared_for(request, draft, account) if account else {}
     submitted = draft_session_data(request, "offerup_last_form", draft, account) if account else {}
     last_attempt = draft.item.operations.filter(key=f"{POST_KEY_PREFIX}{draft.pk}").first()
-    posting = last_attempt if last_attempt and last_attempt.state == OperationState.PENDING else None
+    posting = last_attempt if last_attempt and last_attempt.state in UNRESOLVED_POST else None
     attempted = {}
     if (last_attempt and account and last_attempt.browser_account_id == account.pk
             and last_attempt.payload.get("profile") == profile):
@@ -235,17 +236,19 @@ def submit_prepared_offerup(request, draft, review=None):
             draft.item = item
             checked_draft(draft)
             if (item.listings.filter(channel=Channel.OFFERUP).exclude(state__in=Listing.CLOSED).exists()
-                    or item.operations.filter(key__startswith=POST_KEY_PREFIX, state=OperationState.PENDING).exists()):
+                    or item.operations.filter(key__startswith=POST_KEY_PREFIX, state__in=UNRESOLVED_POST).exists()):
                 raise ProviderError("Check and verify the existing OfferUp listing or post attempt before posting again.")
             operation_key = f"{POST_KEY_PREFIX}{pk}"
             attempts = item.operations.filter(key=operation_key).values_list("attempts", flat=True).first() or 0
             operation, _ = Operation.objects.update_or_create(key=operation_key, defaults={
                 "owner": request.user, "item": item, "browser_account": account, "kind": OperationKind.PUBLISH,
-                "revision": draft.revision, "state": OperationState.PENDING, "next_at": None, "attempts": attempts + 1,
+                "revision": draft.revision, "state": OperationState.PENDING,
+                "next_at": timezone.now() + timedelta(seconds=40), "attempts": attempts + 1,
                 "lease_until": timezone.now() + timedelta(seconds=40),
                 "write_checkpoint": "offerup_browser_post_requested",
                 "message": "Check the OfferUp listing and verify it before posting again.",
                 "payload": {"profile": prepared["profile"], "form": prepared["form"], "location": prepared["location"],
+                            "submitted_at": timezone.now().isoformat(),
                             "location_zip": prepared.get("location_zip", "")},
             })
             audit(item, "OfferUp post requested", actor=request.user, draft=pk)
@@ -261,26 +264,16 @@ def submit_prepared_offerup(request, draft, review=None):
         remote_id = listing_identity(result.get("url", ""))
         if not remote_id or remote_id != result.get("remote_id"):
             raise ViewerError("OfferUp returned no confirmed listing page for this post attempt.")
-        current.update(payload={**operation.payload, "remote_id": remote_id}, lease_until=None)
-        if review:
-            form = ReadbackLabels(readback_defaults(account))
-            if form.is_valid():
-                try:
-                    register_listing(request, draft, form.cleaned_data)
-                except (ProviderError, ViewerError, IntegrityError):
-                    pass
-                else:
-                    messages.success(request, "OfferUp verified the published listing.")
-                    return True
-        messages.info(request, "OfferUp opened a listing page. Verify and register it below to add it to inventory.")
+        schedule_after_submit(operation, {"remote_id": remote_id, "url": result["url"]})
+        messages.info(request, "OfferUp submission started. Sell Hub will check My items for the active listing.")
         return True
     except ViewerError as error:
         if error.code == "post_not_attempted":
-            current.update(state=OperationState.FAILED, write_checkpoint="", message=str(error)[:300], lease_until=None)
+            current.update(state=OperationState.FAILED, write_checkpoint="", message=str(error)[:300],
+                           lease_until=None, next_at=None)
         else:
-            if error.code == "post_unverified":
-                current.update(lease_until=None)
-            messages.warning(request, "This post is unverified. Check your OfferUp listings before posting again.")
+            schedule_after_submit(operation)
+            messages.warning(request, "Sell Hub will check My items before allowing another post.")
         messages.error(request, str(error))
         return False
 
@@ -308,7 +301,7 @@ def clear_offerup_post(request, pk):
         with transaction.atomic():
             item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
             posting = item.operations.select_for_update().filter(
-                key=f"{POST_KEY_PREFIX}{draft.pk}", state=OperationState.PENDING, browser_account=account,
+                key=f"{POST_KEY_PREFIX}{draft.pk}", state__in=UNRESOLVED_POST, browser_account=account,
             ).first()
             if (not posting or str(posting.attempts) != request.POST.get("attempt")
                     or posting.payload.get("profile") != account.browser_session.remote_identity
@@ -317,7 +310,8 @@ def clear_offerup_post(request, pk):
             posting.state = OperationState.CANCELED
             posting.message = "The seller checked OfferUp and cleared the unverified attempt."
             posting.lease_until = None
-            posting.save(update_fields=["state", "message", "lease_until"])
+            posting.next_at = None
+            posting.save(update_fields=["state", "message", "lease_until", "next_at"])
             audit(item, "OfferUp post attempt cleared", actor=request.user, draft=pk)
         request.session.pop("offerup_prepared", None)
         messages.success(request, "Post attempt cleared. Open a fresh Post an item dialog in the OfferUp viewer, then fill the approved draft.")
@@ -349,7 +343,7 @@ def register_listing(request, draft, labels):
         item = Item.objects.select_for_update().get(pk=draft.item_id, owner=request.user)
         if posting:
             current = Operation.objects.select_for_update().get(pk=posting.pk)
-            if (current.state != OperationState.PENDING or current.attempts != posting.attempts
+            if (current.state not in {OperationState.PENDING, OperationState.MANUAL} or current.attempts != posting.attempts
                     or current.payload.get("remote_id", remote_id) != remote_id):
                 raise ProviderError("The OfferUp post attempt changed. Reload before verifying the listing.")
         elif pending_post(draft):
@@ -378,7 +372,7 @@ def register_listing(request, draft, labels):
         account.save(update_fields=["offerup_form_labels"])
         if posting:
             Operation.objects.filter(pk=posting.pk).update(
-                listing=listing, state=OperationState.VERIFIED, lease_until=None,
+                listing=listing, state=OperationState.VERIFIED, lease_until=None, next_at=None,
                 message="OfferUp verified the published listing.",
             )
         if item.status in {ItemStatus.SOLD_PENDING, ItemStatus.SOLD_CLOSED}:

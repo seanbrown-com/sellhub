@@ -3,6 +3,10 @@ services:
     environment:
       SELLHUB_CRAIGSLIST_VIEWER_ENABLED: "1"
 
+  worker:
+    environment:
+      SELLHUB_CRAIGSLIST_VIEWER_ENABLED: "1"
+
   browser-viewer:
     environment:
       CRAIGSLIST_VIEWER_PROXY: http://craigslist-egress:3002

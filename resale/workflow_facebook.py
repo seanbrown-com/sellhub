@@ -20,6 +20,7 @@ from .photo_manifest import file_payloads
 from .providers.base import Observation, ProviderError
 from .providers.facebook import CONDITIONS, ITEM_URL, Facebook, amount, available_for, identifier
 from .workflow_capabilities import has_attestation
+from .workflow_verification import persist_check, retry_or_review
 
 
 class PublishForm(forms.Form):
@@ -215,11 +216,11 @@ def run_publish(op):
     seller = require_seller(account, "publish")
     if seller != op.payload["seller_id"] or account.owner_id != op.owner_id:
         raise ProviderError("The linked Facebook seller changed after approval.")
-    copy = listing.draft.snapshot
     with Facebook() as client:
         if not op.write_checkpoint:
             payload = approved_copy(listing.item, listing.draft)
-            photos = file_payloads(listing.item, copy["photo_ids"], copy["photo_manifest"])
+            snapshot = listing.draft.snapshot
+            photos = file_payloads(listing.item, snapshot["photo_ids"], snapshot["photo_manifest"])
             client.owned(seller)
             guard_write(op, "publish", "facebook_create_requested")
             payload.update(condition=op.payload["condition"], photos=[
@@ -230,15 +231,33 @@ def run_publish(op):
         if not listing.remote_id:
             return finish(op, OperationState.MANUAL, "Facebook publication is uncertain. Check Selling before trying again.",
                           listing_state=ListingState.PENDING)
-        _, row = client.owned(seller, listing.remote_id)
-        if (row.get("title") != copy["title"] or amount(row.get("price_amount")) != listing.price
-                or str(row.get("location", "")).strip().casefold() != op.payload["location"].strip().casefold()):
-            return finish(op, OperationState.MANUAL, "Facebook returned a listing with different details. Review it in Selling.",
-                          observation=Observation(listing.remote_id, ListingState.UNKNOWN, ITEM_URL.format(listing.remote_id)),
-                          listing_state=ListingState.PENDING)
-        finish(op, OperationState.MANUAL, "Facebook returned your exact listing. Confirm it is visible to buyers.",
-               observation=Observation(listing.remote_id, ListingState.UNKNOWN, ITEM_URL.format(listing.remote_id)),
-               listing_state=ListingState.PENDING)
+        observed = selling_observation(op, client=client)
+        if observed:
+            return persist_check(op, account, observed)
+    return retry_or_review(op, "Facebook has not confirmed the exact listing is active in Selling.")
+
+
+def selling_observation(op, *, client=None):
+    listing, account = op.listing, op.browser_account
+    publishing = op.kind == OperationKind.PUBLISH
+    seller = require_seller(account, "publish" if publishing else "inventory")
+    if account.owner_id != op.owner_id or (publishing and seller != op.payload.get("seller_id")):
+        raise ProviderError("The linked Facebook seller has changed.")
+    if client is None:
+        with Facebook() as client:
+            return selling_observation(op, client=client)
+    remote_id = identifier(listing.remote_id)
+    inventory, row = client.owned(seller, remote_id)
+    state = (ListingState.SOLD if inventory[remote_id].get("is_sold") is True
+             else client.selling_status(remote_id, row.get("title") or ""))
+    if state == ListingState.ACTIVE and (publishing or listing.state == ListingState.PENDING):
+        publish = op if publishing else listing.operations.filter(kind=OperationKind.PUBLISH).first()
+        location = publish.payload.get("location", "") if publish else ""
+        if (not listing.draft_id or row.get("title") != listing.draft.snapshot["title"]
+                or amount(row.get("price_amount")) != listing.price
+                or (location and str(row.get("location", "")).strip().casefold() != location.strip().casefold())):
+            raise ProviderError("Facebook returned different details for the approved listing. Review it in Selling.")
+    return Observation(remote_id, state, ITEM_URL.format(remote_id)) if state else None
 
 
 def run_end(op):

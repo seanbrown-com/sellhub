@@ -49,6 +49,8 @@ urlpatterns = [
     path("items/<uuid:item_id>/archive/", mutate(views.archive), name="archive"),
     path("items/<uuid:item_id>/delete/", mutate(views.delete_draft), name="delete_draft"),
     path("items/<uuid:item_id>/listings/<int:listing_id>/", mutate(views.listing_action), name="listing_action"),
+    path("items/<uuid:item_id>/browser-posts/<uuid:operation_id>/retry/", mutate(views.retry_browser_post),
+         name="retry_browser_post"),
     path("items/<uuid:item_id>/progress/", read(views.progress), name="progress"),
     path("items/<uuid:item_id>/activity/", read(views.activity), name="activity"),
     path("items/<uuid:item_id>/assets/<int:draft_id>/", read(views.assets), name="assets"),

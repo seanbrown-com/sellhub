@@ -36,6 +36,7 @@ from .workflow_facebook import inventory_read as read_facebook_inventory, run_en
 from .workflow_offerup_direct import read_seller_inventory as read_offerup_inventory, run_listing_action as run_offerup_action
 from .workflow_recording import record_demo
 from .workflow_sessions import purge_expired_browser_data
+from .workflow_verification import is_browser_check, retry_or_review, run_check, schedule_checks
 from .models import ListingState as LS
 
 logger = logging.getLogger(__name__)
@@ -187,7 +188,11 @@ def item_task(op):
         finish(op, OperationState.VERIFIED, message)
 
 
-def handle_error(op, error):
+def handle_error(op, error, browser_channel):
+    if is_browser_check(op, browser_channel) or (
+        browser_channel == Channel.FACEBOOK and op.kind == OperationKind.PUBLISH and op.write_checkpoint
+    ):
+        return retry_or_review(op, str(error))
     if op.listing_id:
         if op.kind == OperationKind.PUBLISH and not op.write_checkpoint and not error.retryable:
             if "already exists" not in str(error):
@@ -205,11 +210,13 @@ def run_operation(op_id):
     op = claim(op_id)
     if not op:
         return
+    browser_channel = op.browser_account.marketplace if op.browser_account_id else None
     try:
         try:
-            browser_channel = op.browser_account.marketplace if op.browser_account_id else None
             if op.kind == OperationKind.PUBLISH and browser_channel == Channel.FACEBOOK:
                 publish_facebook(op)
+            elif is_browser_check(op, browser_channel):
+                run_check(op)
             elif op.kind == OperationKind.END and browser_channel == Channel.FACEBOOK:
                 end_facebook(op)
             elif op.kind == OperationKind.OFFERUP_ACTION or (op.kind == OperationKind.END and browser_channel == Channel.OFFERUP):
@@ -259,11 +266,11 @@ def run_operation(op_id):
                 finish(op, OperationState.CANCELED, "Sale blocked publication before any remote write.",
                        listing_state=LS.CANCELED)
         except ProviderError as error:
-            handle_error(op, error)
+            handle_error(op, error, browser_channel)
         except Exception as error:
             logger.error("Operation %s failed with %s", op.pk, type(error).__name__)
             handle_error(op, ProviderError("Job could not finish. Review the saved status.",
-                                           retryable=bool(op.write_checkpoint)))
+                                           retryable=bool(op.write_checkpoint)), browser_channel)
     except Superseded:
         return
 
@@ -278,6 +285,11 @@ def dispatch_due():
 @shared_task
 def schedule_browser_inboxes():
     queue_due_inboxes()
+
+
+@shared_task
+def schedule_browser_verifications():
+    schedule_checks()
 
 
 @shared_task

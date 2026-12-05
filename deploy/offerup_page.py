@@ -2,6 +2,7 @@
 import asyncio
 import re
 from base64 import b64decode
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.parse import urljoin, urlsplit
 from uuid import UUID
@@ -43,6 +44,36 @@ async def check_page(page, response=None):
                                "account_challenge")
     if (response is not None and response.status == 401) or urlsplit(page.url).path.rstrip("/") in {"/login", "/signin"}:
         raise OfferUpPageError("The OfferUp session needs sign-in. Reconnect the seller browser.", "auth_expired")
+
+
+async def signed_in_profile(page):
+    response = await page.goto(OFFERUP_HOME, wait_until="domcontentloaded", timeout=8_000)
+    await check_page(page, response)
+    if response is None or not response.ok or page.url.rstrip("/") not in {
+        OFFERUP_HOME.rstrip("/"), "https://www.offerup.com",
+    }:
+        raise OfferUpPageError("OfferUp did not return its home page for account verification.", "account_profile")
+    profile_id = await page.evaluate("""() => {
+        const scripts = document.querySelectorAll('script#__NEXT_DATA__[type="application/json"]');
+        if (scripts.length !== 1) return '';
+        let data;
+        try {
+            data = JSON.parse(scripts[0].textContent);
+        } catch {
+            return '';
+        }
+        const state = data?.props?.pageProps?.initialApolloState;
+        const ref = state?.ROOT_QUERY?.me?.__ref;
+        if (typeof ref !== 'string' || !/^User:[0-9]{1,32}$/.test(ref)) return '';
+        const user = state[ref];
+        if (user?.__typename !== 'User') return '';
+        const id = Number.isSafeInteger(user.id) ? String(user.id) : user.id;
+        return typeof id === 'string' && `User:${id}` === ref ? id : '';
+    }""")
+    if not profile_id:
+        raise OfferUpPageError("Sell Hub could not confirm the signed-in OfferUp account. Sign in and try again.",
+                               "account_profile")
+    return OFFERUP_HOME + "p/" + profile_id
 
 
 def listing_identity(url):
@@ -462,6 +493,125 @@ async def verify_status(page, profile, remote_id, seller_label, status_label, pr
     if price_label and state == "active":
         result["price"] = str(await displayed_price(page, price_label))
     return result
+
+
+async def my_items_status(page, profile, target):
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    if await signed_in_profile(page) != profile:
+        raise OfferUpPageError("The signed-in OfferUp account differs from the seller that published this listing.")
+    name = re.compile(r"^my items$", re.I)
+    my_items = page.get_by_role("link", name=name).or_(page.get_by_role("menuitem", name=name)).filter(visible=True)
+    if not await my_items.count():
+        menu = page.get_by_role("button", name=re.compile(r"^(?:my )?(?:profile|account|user)(?: menu)?$", re.I))
+        menu = menu.filter(visible=True).or_(
+            page.locator('header button[aria-haspopup="menu"]:visible, [role="banner"] button[aria-haspopup="menu"]:visible'),
+        )
+        if await menu.count() == 1:
+            await menu.click(timeout=2_000)
+    try:
+        await my_items.first.wait_for(timeout=5_000)
+    except PlaywrightTimeout:
+        raise OfferUpPageError("OfferUp did not show the My items link in this seller session.") from None
+    destinations = {url for url in await my_items.evaluate_all("links => links.map(link => link.href || '')")
+                    if offerup_url(url)}
+    if len(destinations) != 1:
+        raise OfferUpPageError("OfferUp did not show one My items destination.")
+    response = await page.goto(destinations.pop(), wait_until="domcontentloaded", timeout=8_000)
+    await check_page(page, response)
+    if response is None or not response.ok:
+        raise OfferUpPageError("OfferUp did not load the seller's My items page.")
+    remote_id = target.get("remote_id", "")
+    url = OFFERUP_HOME + "item/detail/" + remote_id
+    if remote_id and listing_identity(url) != remote_id:
+        return {}
+    if not remote_id and not target.get("submitted_at"):
+        return {}
+    cards = page.locator(f'a[href*="/item/detail/{remote_id}"]:visible')
+    try:
+        await cards.first.wait_for(timeout=5_000)
+    except PlaywrightTimeout:
+        return {}
+    scopes = await cards.evaluate_all("""(links, id) => {
+        const visible = el => el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+        const itemId = link => {
+            const url = new URL(link.href);
+            return ['offerup.com', 'www.offerup.com'].includes(url.hostname)
+                ? url.pathname.match(/^\\/item\\/detail\\/([a-f0-9-]{36})\\/?$/i)?.[1]?.toLowerCase() : null;
+        };
+        const states = /^(active|sold|archived|expired|removed|suspended|pending|under review)$/i;
+        const price = /^\\$\\s*[\\d,]+(?:\\.\\d{1,2})?$/;
+        const matches = new Map();
+        for (const link of links.slice(0, 150)) {
+            const currentId = itemId(link);
+            if (!currentId || (id && currentId !== id)) continue;
+            for (let scope = link, depth = 0; scope && depth < 7; scope = scope.parentElement, depth++) {
+                if (scope.matches('main, [role="main"], body, nav, [role="list"]')) break;
+                if ([...scope.querySelectorAll('a[href*="/item/detail/"]')].some(other => itemId(other) && itemId(other) !== currentId))
+                    break;
+                const leaves = [...scope.querySelectorAll('*')].filter(el => !el.childElementCount && visible(el));
+                const prices = leaves.filter(el => price.test(el.innerText?.trim() || ''));
+                const labels = leaves.filter(el => states.test(el.innerText?.trim() || '')
+                    && !el.closest('button, [role="button"], [role="tab"], select, h1, h2, h3, h4, [role="heading"]'));
+                if (prices.length === 1 && labels.length === 1
+                    && (prices[0].parentElement.contains(labels[0]) || labels[0].parentElement.contains(prices[0])
+                        || prices[0].parentElement.parentElement === labels[0].parentElement.parentElement)) {
+                    matches.set(scope, {id: currentId, status: labels[0].innerText.toLowerCase().trim(),
+                        price: prices[0].innerText.trim(),
+                        text: scope.innerText.split('\\n').map(text => text.trim()).filter(Boolean)});
+                    break;
+                }
+            }
+        }
+        return [...matches.values()];
+    }""", remote_id)
+    matches = []
+    for card in scopes:
+        state = {"active": "active", "sold": "sold", "archived": "ended", "expired": "expired",
+                 "removed": "removed", "suspended": "suspended"}.get(card["status"])
+        if not state or (target.get("title") and (
+            target["title"] not in card["text"] or parse_usd_price(card["price"]) != Decimal(target["price"])
+        )):
+            continue
+        matches.append({"remote_id": card["id"], "url": OFFERUP_HOME + "item/detail/" + card["id"], "state": state})
+    if len(matches) != 1:
+        return {}
+    result = matches[0]
+    if not remote_id and (result["state"] != "active" or not await confirms_recent_post(page, profile, result, target)):
+        return {}
+    return result
+
+
+async def confirms_recent_post(page, profile, result, target):
+    """Recover a lost receipt only from a recent, exact public post under this seller."""
+    response = await page.goto(result["url"], wait_until="domcontentloaded", timeout=8_000)
+    await check_page(page, response)
+    if response is None or not response.ok or listing_identity(page.url) != result["remote_id"]:
+        return False
+    title = page.get_by_role("heading", name=target["title"], exact=True).filter(visible=True)
+    if await title.count() != 1:
+        return False
+    seller_links = await page.locator('a[href*="/p/"]:visible').evaluate_all("links => links.map(link => link.href)")
+    if profile not in {profile_identity(link) for link in seller_links}:
+        return False
+    description = " ".join(target["description"].split())
+    if not description or await page.get_by_text(description, exact=True).filter(visible=True).count() != 1:
+        return False
+    try:
+        submitted = datetime.fromisoformat(target["submitted_at"])
+    except ValueError:
+        return False
+    if submitted.utcoffset() is None:
+        return False
+    posted = page.get_by_text(re.compile(r"^Posted (?:just now|(?:about )?\d+ (?:minutes?|hours?) ago) in ", re.I)).filter(visible=True)
+    if await posted.count() != 1:
+        return False
+    recency = re.search(r"(\d+) (minutes?|hours?) ago", await posted.inner_text(), re.I)
+    unit = timedelta(hours=1) if recency and recency[2].lower().startswith("hour") else timedelta(minutes=1)
+    now = datetime.now(timezone.utc)
+    # The web date is rounded. The entire plausible interval has to follow this attempt.
+    earliest = now - unit * (int(recency[1]) + 1 if recency else 1)
+    return submitted - timedelta(minutes=2) <= earliest <= submitted + timedelta(days=2)
 
 
 async def pick_form_label(page, x, y):

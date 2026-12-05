@@ -85,7 +85,7 @@ def viewer_request(key, action, data=None):
             f"{settings.BROWSER_VIEWER_URL.rstrip('/')}/viewers/{key}/{action}", json=data or {},
             headers={"Authorization": "Bearer " + settings.BROWSER_VIEWER_KEY},
             timeout=httpx.Timeout(
-                {"inbox": 52, "prepare": 42, "publish": 34, "readback": 28, "status": 28,
+                {"inbox": 52, "listingstatus": 42, "prepare": 42, "publish": 34, "readback": 28, "status": 28,
                  "sessionstatus": 4, "clstart": 50, "clfill": 30, "clphotos": 38, "clverify": 26, "clended": 26,
                  "clpublish": 26, "clstage": 51}.get(action, 16),
                 connect=3,
@@ -118,14 +118,16 @@ def interactive_viewer(request, pk):
     current = current_viewer(request, account.marketplace)
     active = current.get("account") == account.pk and bool(current.get("id"))
     verified = viewer_session_status(current["id"]) if live and active else None
+    saved = getattr(account, "browser_session", None)
+    now = timezone.now()
     return render(request, "resale/interactive_viewer.html", {
         "account": account, "active": active and (not live or verified is not None), "offerup": offerup,
         "craigslist": craigslist, "live": live,
         "viewer_verified": verified, "viewer_needs_resume": live and active and verified is None,
         "can_pick": offerup_viewer_allowed(account, "publish"),
-        "can_resume": live and BrowserWorkflowSession.objects.filter(
-            account=account, expires_at__gt=timezone.now(),
-        ).exclude(remote_identity="").exists(),
+        "can_resume": live and bool(saved and saved.remote_identity and saved.expires_at > now),
+        "status_checks_until": (saved.status_checks_until if saved and saved.status_checks_until
+                                and saved.status_checks_until > now else None),
     })
 
 
@@ -289,12 +291,17 @@ def save_viewer(request, pk):
                 if not bound:
                     setattr(account, field, profile)
                     account.save(update_fields=[field])
-            save_session(account, state, remote_identity=profile)
+            save_session(account, state, remote_identity=profile,
+                         keep_for_status_checks=bool(profile and request.POST.get("keep_for_status_checks") == "on"))
     except (ViewerError, ProviderError) as error:
         messages.error(request, str(error))
         return redirect("interactive_viewer", pk=pk)
     if not profile:
         close_viewer_session(request, account)
+    else:
+        from .workflow_verification import resume_after_sign_in
+
+        resume_after_sign_in(account)
     messages.success(request, "Seller browser session verified and saved.")
     return redirect("interactive_viewer", pk=pk) if profile else redirect("browser_accounts")
 

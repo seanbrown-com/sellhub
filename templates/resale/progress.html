@@ -1,19 +1,42 @@
 <div id="listing-progress" {% if working %}hx-get="{% url 'progress' item.pk %}" hx-trigger="every 4s" hx-swap="outerHTML"{% endif %} aria-live="polite">
   {% if item.status == 'sold_closed' %}<p class="notice success">All tracked listings are closed.</p>{% endif %}
   {% if item.status == 'sold_pending_delist' %}<p class="notice">Sale recorded. Endings remain open until verified or confirmed here.</p>{% endif %}
+  {% for check in browser_post_checks %}
+  <article class="listing">
+    {% if check.working %}
+      <p role="status">Verification of {{ check.label }} post in progress</p>
+    {% else %}
+      <p>{{ check.label }} post needs verification</p>
+      <p class="muted">{{ check.operation.message }}</p>
+      <form class="inline" method="post" action="{% url 'retry_browser_post' item.pk check.operation.pk %}">
+        {% csrf_token %}
+        <button>Check again</button>
+        <a href="{% url check.view check.draft_id %}">Review in {{ check.label }} workflow</a>
+      </form>
+    {% endif %}
+  </article>
+  {% endfor %}
   {% for listing in listings %}
   <article class="listing">
     <div class="section-head">
-      <strong>{{ listing.get_channel_display }}</strong><span class="pill {{ listing.state }}">{{ listing.get_state_display }}</span>
+      <strong>{{ listing.get_channel_display }}</strong><span class="pill {{ listing.state }}">{% if listing.state == 'ended' and listing.observed_state == 'expired' %}Expired{% else %}{{ listing.get_state_display }}{% endif %}</span>
     </div>
+    {% if listing.browser_check %}
+      <p role="status">{% if listing.state == 'active' %}Checking {{ listing.get_channel_display }} listing status{% else %}Verification of {{ listing.get_channel_display }} post in progress{% endif %}</p>
+    {% endif %}
     {% if listing.url %}<a href="{{ listing.url }}" target="_blank" rel="noreferrer">Open marketplace listing ↗</a>{% elif listing.manage_url and listing.state != "canceled" %}<a href="{{ listing.manage_url }}" target="_blank" rel="noreferrer">Open marketplace dashboard ↗</a>{% endif %}
-    {% if listing.browser_account_id and listing.channel == 'offerup' %}<p><a href="{% url 'offerup_listing' listing.pk %}">Verify in OfferUp browser</a></p>{% endif %}
+    {% if listing.browser_account_id and listing.channel == 'offerup' %}<p><a href="{% url 'offerup_listing' listing.pk %}">Manage OfferUp listing</a></p>{% endif %}
     {% if facebook_opentabs_configured and listing.channel == 'facebook' and listing.state not in listing.CLOSED %}
     <p><a href="{% url 'facebook_listing' listing.pk %}">Manage through OpenTabs</a></p>
     {% endif %}
     {% if listing.connection %}<small>{{ listing.connection.environment|capfirst }} · {{ listing.connection.account }}</small>{% endif %}
     {% if listing.last_verified_at %}<small>{{ listing.last_verified_at|date:"M j, H:i T" }} · {% if listing.verification_source == 'owner' %}Owner reported{% else %}Marketplace read-back{% endif %} · {{ listing.get_observed_state_display }}</small>{% endif %}
     {% if listing.last_error %}<p class="muted">{{ listing.last_error }}</p>{% endif %}
+    {% if listing.can_check_browser and not listing.browser_check %}
+    <form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="inline">{% csrf_token %}
+      <button name="action" value="sync">Check status</button>
+    </form>
+    {% endif %}
     {% if listing.state == 'active' or listing.state == 'draft' or listing.state == 'requires_manual_action' or listing.state == 'unknown' or listing.state == 'failed' %}
     <form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="inline">{% csrf_token %}
       {% if listing.connection_id %}<button name="action" value="sync">Check status</button>{% endif %}
@@ -34,7 +57,7 @@
     {% endif %}
   </article>
   {% empty %}
-  <p class="muted">No tracked listings.</p>
+  {% if not browser_post_checks %}<p class="muted">No tracked listings.</p>{% endif %}
   {% endfor %}
   {% if recent_jobs %}
     <details {% if working %}open{% endif %}>

@@ -24,6 +24,7 @@ class OpenTabsFixture:
         self.ambiguous = False
         self.create_timeout = False
         self.delete_timeout = False
+        self.selling_status = "Under review"
 
     def handler(self, request):
         assert request.headers["authorization"] == "Bearer " + "a" * 64
@@ -34,6 +35,9 @@ class OpenTabsFixture:
             assert args == {"plugin": "facebook-marketplace"}
             tab = {"tabId": 7, "url": SELLING, "ready": True}
             result = [{"tabs": [tab, {**tab, "tabId": 8}] if self.ambiguous else [tab]}]
+        elif name == "browser_get_tab_content":
+            assert args["tabId"] == 7 and f"/marketplace/item/{NEW}/" in args["selector"]
+            result = {"url": SELLING, "content": f"Approved item\n$150\n{self.selling_status}"}
         else:
             assert args["tabId"] == 7
             assert name.startswith("facebook-marketplace__")
@@ -156,11 +160,15 @@ def test_facebook_runs_from_settings_and_selected_listing_review(owner_client, p
     listing = Listing.objects.get(item=priced, channel="facebook")
     assert listing.state == ListingState.PENDING
     assert b'aria-label="Active marketplaces"' not in owner_client.get(reverse("dashboard")).content
-    owner_client.post(reverse("facebook_listing", args=[listing.pk]), {
-        "account": linked_seller.pk, "url": ITEM_URL.format(NEW), "confirm": "on", "action": "confirm",
-    })
+    assert b"Verification of Facebook Marketplace post in progress" in owner_client.get(
+        reverse("progress", args=item_args),
+    ).content
+    bridge.selling_status = "Active"
+    Operation.objects.filter(pk=job.pk).update(next_at=timezone.now())
+    run_operation.run(str(job.pk))
     listing.refresh_from_db()
-    assert listing.state == ListingState.ACTIVE
+    assert listing.state == ListingState.ACTIVE and listing.verification_source == "marketplace"
+    assert sum(name.endswith("__create_listing") for name, _ in bridge.calls) == 1
     assert b'aria-label="Active marketplaces"' in owner_client.get(reverse("dashboard")).content
 
 
@@ -168,6 +176,8 @@ def test_facebook_runs_from_settings_and_selected_listing_review(owner_client, p
 @pytest.mark.parametrize("lose_delete_receipt", [False, True])
 def test_opentabs_publish_confirmation_and_delete_are_exact(owner_client, priced, linked_seller, bridge, lose_delete_receipt):
     job = queue_publication(owner_client, priced, linked_seller)
+    run_operation.run(str(job.pk))
+    Operation.objects.filter(pk=job.pk).update(next_at=timezone.now(), attempts=5)
     run_operation.run(str(job.pk))
     job.refresh_from_db()
     listing = Listing.objects.get(item=priced, channel="facebook")

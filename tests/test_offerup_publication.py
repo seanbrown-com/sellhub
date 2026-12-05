@@ -471,7 +471,7 @@ def test_offerup_registration_requires_approved_draft_and_provider_evidence(
     assert Operation.objects.get().state == OperationState.PENDING
     if sold_during_post:
         mark_sold(priced)
-        assert b"Verify pending OfferUp post" in owner_client.get(item_url).content
+        assert b"Verification of OfferUp post in progress" in owner_client.get(item_url).content
     session = owner_client.session
     session["browser_viewer"] = {"account": account.pk, "id": "resumed-viewer", "profile": PROFILE}
     session.pop("offerup_prepared")

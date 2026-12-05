@@ -49,6 +49,7 @@ from .recognition import review_suggestions
 from .tasks import notify_worker
 from .workflow_craigslist import pending_post as pending_craigslist_post
 from .workflow_offerup import pending_post
+from .workflow_verification import MANAGED, POST_KEYS, UNRESOLVED_POST, queue_check, standalone_posts
 from .workflow_viewer import craigslist_browser_enabled, offerup_browser_enabled
 
 
@@ -586,15 +587,44 @@ def listing_action(request, item, listing_id):
             raise ValidationError("Verification is already scheduled.")
         enqueue(item.owner, OperationKind.SYNC, f"sync:{listing.pk}:{timezone.now().timestamp()}",
                 item=item, listing=listing)
+    elif action == "sync" and listing.channel in MANAGED and listing.browser_account_id:
+        if not queue_check(listing):
+            raise ValidationError("A new verification check is unavailable or already scheduled.")
     else:
         raise ValidationError("This listing action is unavailable.")
 
 
+@item_action
+def retry_browser_post(request, item, operation_id):
+    attempt = get_object_or_404(standalone_posts(), pk=operation_id, item=item, owner=request.user)
+    if attempt.state == OperationState.MANUAL:
+        Operation.objects.filter(pk=attempt.pk, state=OperationState.MANUAL).update(
+            state=OperationState.PENDING, next_at=timezone.now(), attempts=0, lease_until=None,
+            message="Marketplace verification queued.",
+        )
+
+
 def progress_context(item):
-    listings = list(item.listings.select_related("connection"))
+    listings = list(item.listings.select_related("connection", "browser_account"))
+    checks = item.operations.filter(browser_account__marketplace__in=MANAGED,
+                                    kind__in=[OperationKind.PUBLISH, OperationKind.SYNC]).select_related("browser_account")
+    checks = list(checks.filter(state__in=UNRESOLVED_POST).order_by("-created_at"))
+    standalone = []
+    for op in checks:
+        channel = op.browser_account.marketplace
+        if not op.listing_id and channel in POST_KEYS and op.key.startswith(POST_KEYS[channel]):
+            draft_id = op.key.removeprefix(POST_KEYS[channel])
+            if draft_id.isdigit():
+                fallback = "offerup_draft" if channel == Channel.OFFERUP else "craigslist_draft"
+                standalone.append({"operation": op, "label": Channel(channel).label, "draft_id": draft_id,
+                                   "view": fallback, "working": op.state in IN_PROGRESS})
     for listing in listings:
         listing.manage_url = seller_dashboard(listing)
+        listing.browser_check = next((op for op in checks if op.listing_id == listing.pk and op.state in IN_PROGRESS), None)
+        listing.can_check_browser = (listing.channel in MANAGED and listing.browser_account_id and listing.remote_id
+                                     and listing.state in {ListingState.ACTIVE, ListingState.PENDING})
     return {"item": item, "listings": listings,
+            "browser_post_checks": standalone,
             "facebook_opentabs_configured": facebook_opentabs_available(item.owner),
             "craigslist_browser_enabled": craigslist_browser_enabled(),
             "working": item.operations.filter(state__in=IN_PROGRESS).exists(),

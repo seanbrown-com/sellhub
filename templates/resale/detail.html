@@ -87,8 +87,6 @@
 <aside class="flow rail">
 <section class="panel" id="channels">
   <h2>Marketplace listings</h2>
-  {% if offerup_pending_draft %}<p><a href="{% url 'offerup_draft' offerup_pending_draft.pk %}">Verify pending OfferUp post</a></p>{% endif %}
-  {% if craigslist_pending_draft %}<p><a href="{% url 'craigslist_draft' craigslist_pending_draft.pk %}">Verify pending Craigslist post</a></p>{% endif %}
   {% include 'resale/progress.html' %}
 </section>
 {% if item.status != 'archived' %}
