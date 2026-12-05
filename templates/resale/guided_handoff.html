@@ -1,0 +1,35 @@
+{% with handoff=listing.guided_handoff %}
+{% if item.frozen %}
+<p class="notice">The item is no longer available. Check whether a post went live. If it did, save the link here so Sell Hub can track its removal.</p>
+{% else %}
+<p>Post in your {{ listing.get_channel_display }} account, then return here to confirm the result.</p>
+<div class="flow">
+  <p id="guided-title-{{ listing.pk }}"><strong>{{ handoff.draft.snapshot.title }}</strong></p>
+  <div id="guided-description-{{ listing.pk }}" class="preserve">{{ handoff.draft.snapshot.body }}</div>
+  <p>USD {{ listing.price }} · {{ handoff.draft.snapshot.photo_ids|length }} approved photos</p>
+  {% if handoff.attributes %}<dl>
+    {% for label, value in handoff.attributes %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+  </dl>{% endif %}
+  <ul>{% for instruction in handoff.instructions %}<li>{{ instruction }}</li>{% endfor %}</ul>
+  <div class="inline">
+    <button type="button" data-copy="guided-title-{{ listing.pk }}">Copy title</button>
+    <button type="button" data-copy="guided-description-{{ listing.pk }}">Copy description</button>
+    <a class="button" href="{% url 'assets' item.pk handoff.draft.pk %}">Download copy and photos</a>
+    <a class="button" href="{{ handoff.url }}" target="_blank" rel="noopener">Open {{ listing.get_channel_display }} ↗</a>
+  </div>
+</div>
+{% endif %}
+<form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="flow">
+  {% csrf_token %}<input type="hidden" name="action" value="guided_post"><input type="hidden" name="outcome" value="live">
+  <label>Public listing URL <input type="url" name="url" maxlength="800" placeholder="https://" required></label>
+  <label class="check"><input type="checkbox" name="confirm" value="yes" required> I checked that this exact listing went live at USD {{ listing.price }}.</label>
+  <div><button>Save published listing</button></div>
+</form>
+<details><summary>Clear posting attempt</summary>
+  <form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="flow">
+    {% csrf_token %}<input type="hidden" name="action" value="guided_post"><input type="hidden" name="outcome" value="clear">
+    <label class="check"><input type="checkbox" name="confirm" value="yes" required> I checked my seller account and confirmed this attempt produced no listing.</label>
+    <div><button>Clear attempt</button></div>
+  </form>
+</details>
+{% endwith %}

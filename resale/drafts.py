@@ -7,7 +7,7 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxLengthValidator
 
-from .channels import DIRECT
+from .channels import DIRECT, GUIDED
 from .forms import usd
 from .models import Channel, ItemKind, Listing, ListingDraft
 from .providers.ebay import CONDITION_IDS
@@ -75,6 +75,19 @@ def eligibility(item, channel):
     return True
 
 
+GUIDED_FIELDS = {
+    "condition_label": "Condition", "brand": "Brand", "size": "Size", "color": "Color",
+    "parcel": "Packed dimensions or parcel size",
+}
+
+
+def guided_defaults(item):
+    return {key: value for key, value in {
+        "condition_label": item.condition, "brand": item.facts.get("brand"),
+        "size": item.facts.get("size"), "color": item.facts.get("color"),
+    }.items() if isinstance(value, str) and value.strip().casefold() not in {"", "unknown", "n/a", "not applicable"}}
+
+
 def preview(item, channel, defaults):
     shipping = "Platform shipping" if channel in DIRECT else "Owner selects on marketplace"
     if channel == Channel.FACEBOOK:
@@ -87,6 +100,7 @@ def preview(item, channel, defaults):
         **{key: defaults.get(key, "") for key in ("location", "location_zip", "fulfillment", "payment", "return_policy",
                                                    "shipping_profile", "processing_profile")},
         **(craigslist_defaults(item) if channel == Channel.CRAIGSLIST else {}),
+        **(guided_defaults(item) if channel in GUIDED else {}),
         **({key: value for key, value in defaults.items() if key in {"local_market", "subarea", "zip_code"}}
            if channel == Channel.CRAIGSLIST else {}),
         **{key: value for key, value in item.marketplace_fields.get(channel, {}).items()
@@ -163,6 +177,9 @@ class DraftForm(forms.Form):
                                                            label="Listing ZIP code")
         if channel == Channel.FACEBOOK:
             self.fields.update(deepcopy(FacebookListingFields.base_fields))
+        if channel in GUIDED:
+            for key, label in GUIDED_FIELDS.items():
+                self.fields[key] = forms.CharField(max_length=120, label=label, required=False)
         if channel not in {*DIRECT, Channel.CRAIGSLIST, Channel.OFFERUP}:
             self.fields["shipping"] = forms.ChoiceField(choices=[("Owner selects on marketplace", "Decide at posting"),
                 ("Shipping", "Shipping"), ("Local pickup", "Local pickup"), ("Shipping or local pickup", "Either")])
@@ -212,7 +229,9 @@ def draft_digest(draft):
 
 
 def item_marketplace_form(channel, item, data=None):
-    form = DraftForm(channel, data, prefix=f"facts-{channel}", initial=item.marketplace_fields.get(channel, {}))
+    defaults = guided_defaults(item) if channel in GUIDED else {}
+    form = DraftForm(channel, data, prefix=f"facts-{channel}",
+                     initial={**defaults, **item.marketplace_fields.get(channel, {})})
     for name in ("title", "body", "price"):
         del form.fields[name]
     if channel == Channel.FACEBOOK:

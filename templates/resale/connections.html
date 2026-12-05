@@ -106,10 +106,21 @@
       {% endif %}
     </section>
   </div>
+  <section class="panel flow" aria-labelledby="guided-integrations-heading">
+    <h3 id="guided-integrations-heading">Manual completion</h3>
+    <p>Prepare copy and photos in Inventory, then post and confirm the listing on the marketplace.</p>
+    {% for channel, composer, terms in guided_integrations %}
+    <div class="marketplace-row">
+      <strong>{{ channel.label }}</strong>
+      <a href="{{ composer }}" target="_blank" rel="noopener">Open {{ channel.label }} ↗</a>
+      <a href="{{ terms }}" target="_blank" rel="noopener">Marketplace terms ↗</a>
+    </div>
+    {% endfor %}
+  </section>
 </section>
 <section id="pending-integrations" class="flow"><h2>Pending integrations</h2>
   <div class="panel flow">
-    <ul class="inline pending-marketplaces">{% for channel in pending_integrations %}<li>{{ channel.label }}</li>{% endfor %}</ul>
+    {% if pending_integrations %}<ul class="inline pending-marketplaces">{% for channel in pending_integrations %}<li>{{ channel.label }}</li>{% endfor %}</ul>{% endif %}
     <p id="craigslist-inbox" class="muted">Craigslist inbox setup is pending. Replies are available through CL chat and mail relay.</p>
   </div>
 </section>

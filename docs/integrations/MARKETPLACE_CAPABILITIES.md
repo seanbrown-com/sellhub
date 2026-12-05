@@ -9,10 +9,10 @@ The Settings support screen resolves capabilities against the signed-in owner's 
 | Etsy | Official OAuth for USD shop | Eligible publication, exact shop/listing readback and deactivation. Edit in seller dashboard. | Scope-gated active listings preview. | Unavailable. |
 | OfferUp | Verified seller browser session and direct web-service pilot | Browser submission after owner review. Direct mark-sold and archive for tracked listings with separate grants and independent readback. | Direct read of selling and archived listings. | Direct text reads with a separate grant. Browser mapping available. |
 | Facebook Marketplace | Permission-gated OpenTabs and assisted fallback | Review and queue local-pickup posts from the item, confirm buyer visibility, and request verified deletion. | Linked seller inventory and listing category catalog. | On marketplace. |
-| Mercari US | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
-| Vinted | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
-| Depop | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable pending approved partner access. | On marketplace. |
-| Poshmark | Assisted | Review, publish on site, register URL, owner confirms removal. | Unavailable. | On marketplace. |
+| Mercari US | Guided posting | Prepare approved copy and photos, publish on site, and confirm the exact URL and status. | Owner links listings and records sales. | On marketplace. |
+| Vinted US | Guided posting | Prepare approved copy, item attributes and photos, then publish and confirm in the US seller account. | Owner links listings and records sales. | On marketplace. |
+| Depop | Guided posting | Prepare approved copy and photos, publish in Selling Hub, and confirm the exact URL and status. | Owner links listings and records sales. | On marketplace. |
+| Poshmark | Guided posting | Prepare approved copy and photos, publish on site, and confirm the exact URL and status. | Owner links listings and records sales. | On marketplace. |
 | Craigslist | Permission-gated Playwright and assisted fallback | Select the approved subarea, posting type, and category. Fill approved fields and set reply options. Owner reviews the map and photos and confirms publication or removal. Verify publication and removal for the tracked URL. | Unavailable. | Email and CL chat. |
 
 Credentialed acceptance for new seller inventory reads is open. The preview is requested by the owner and stores a timestamped read-only result for up to 100 listings. Missing entries carry no sale or end semantics. Production reads require explicit pilot enablement through `SELLHUB_OWNED_INVENTORY_PILOT=1`. The scope checked is `read_listings` on Reverb and `listings_r` on Etsy. Replies require an independently supported and authorized connector and remain unavailable.

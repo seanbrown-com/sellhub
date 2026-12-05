@@ -7,7 +7,7 @@ from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
-from .channels import DIRECT, assisted_listing, publish_environment
+from .channels import DIRECT, GUIDED, assisted_listing, publish_environment
 from .drafts import DraftForm, eligibility
 from .inventory import audit
 from .marketplace_config import has_matching_application
@@ -96,11 +96,13 @@ def approve_publish(item, draft_ids):
     for draft in drafts:
         channel = draft.channel
         manifest = manifests[draft.pk]
+        facts = {key: item.facts.get(key, "") for key in ("brand", "model", "color")}
+        if channel in GUIDED:
+            facts.update({key: draft.snapshot[key] for key in ("brand", "color") if draft.snapshot.get(key)})
         draft.approved_at = timezone.now()
         draft.snapshot = {**draft.snapshot, "approved_floor": str(item.floor),
                           "photo_ids": [entry["id"] for entry in manifest["assets"]], "photo_manifest": manifest,
-                          "remote_sku": f"SH-{item.id.hex}-{draft.pk}", "brand": item.facts.get("brand", ""),
-                          "model": item.facts.get("model", ""), "color": item.facts.get("color", ""),
+                          "remote_sku": f"SH-{item.id.hex}-{draft.pk}", **facts,
                           "condition_text": "\n".join(filter(None, (item.condition, item.condition_notes)))[:1000]}
         draft.save(update_fields=["approved_at", "snapshot"])
         if channel in DIRECT:

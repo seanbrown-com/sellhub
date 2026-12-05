@@ -28,6 +28,10 @@
             {% csrf_token %}<button type="submit">Refresh preview</button>
           </form>
         </div>
+      {% elif entry.channel in guided_channels %}
+        <p><strong>{{ draft.snapshot.title }}</strong></p>
+        <p>{{ draft.snapshot.body|linebreaksbr }}</p>
+        <p>Manual completion · {{ draft.snapshot.photo_ids|length }} approved photos</p>
       {% elif entry.channel == 'facebook' %}
         <p><strong>{{ draft.snapshot.title }}</strong> · {{ entry.condition_label }} · {{ draft.snapshot.location }}</p>
         <p>{{ draft.snapshot.body|linebreaksbr }}</p>
@@ -49,7 +53,7 @@
     </article>
     {% endfor %}
     <form method="post" action="{% url 'publish_review' item.pk %}" id="publish-review">
-      {% csrf_token %}<button type="submit" class="primary" data-publish-review {% if not ready %}disabled{% endif %}>Publish</button>
+      {% csrf_token %}<button type="submit" class="primary" data-publish-review {% if not ready %}disabled{% endif %}>{% if guided_only %}Start manual posting{% else %}Publish{% endif %}</button>
     </form>
   </dialog>
 </div>

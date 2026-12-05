@@ -23,9 +23,9 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_POST
 
-from . import credentials, listing_review, marketplace_config, openai_config
+from . import assisted_marketplaces, credentials, listing_review, marketplace_config, openai_config
 from .browser_settings import BROWSER_CHANNELS, browser_integrations, facebook_integration
-from .channels import ASSISTED, DIRECT, publish_environment, seller_dashboard
+from .channels import ASSISTED, DIRECT, GUIDED, publish_environment, seller_dashboard
 from .drafts import DraftForm, eligibility, item_marketplace_form, make_drafts
 from .forms import (
     AssistedForm, ComparableForm, EbaySettingsForm, FactsForm, MarketplaceEnvironmentForm, MarketplaceOAuthForm,
@@ -55,7 +55,7 @@ from .workflow_viewer import craigslist_browser_enabled, offerup_browser_enabled
 
 def item_channel_forms(item, data=None):
     return [(channel, item_marketplace_form(channel, item, data))
-            for channel in Channel if channel in DIRECT or channel in (*BROWSER_CHANNELS, Channel.FACEBOOK)]
+            for channel in Channel if channel in DIRECT or channel in (*BROWSER_CHANNELS, Channel.FACEBOOK, *GUIDED)]
 
 
 class OwnerLogin(LoginView):
@@ -573,7 +573,21 @@ def delete_draft(request, item):
 def listing_action(request, item, listing_id):
     listing = get_object_or_404(item.listings, pk=listing_id)
     action = request.POST.get("action")
+    if action in {"guided_post", "guided_status"}:
+        if request.POST.get("confirm") != "yes":
+            raise ValidationError("Check the exact listing on the marketplace and confirm the result.")
+        if action == "guided_post":
+            job = assisted_marketplaces.pending_handoffs(item).filter(listing=listing).first()
+            if not job:
+                raise ValidationError("This posting handoff has already been resolved.")
+            assisted_marketplaces.complete_handoff(item, listing, job, request.POST.get("outcome"),
+                                                  request.POST.get("url", "").strip())
+        else:
+            assisted_marketplaces.report_status(item, listing, request.POST.get("outcome"))
+        return redirect(reverse("detail", args=[item.pk]) + "#channels")
     if action == "confirm":
+        if assisted_marketplaces.pending_handoffs(item).filter(listing=listing).exists():
+            raise ValidationError("Resolve the manual posting handoff before confirming removal.")
         if request.POST.get("confirm") != "yes":
             raise ValidationError("Confirm you removed or closed the listing on the marketplace.")
         confirm_ended(item, listing)
@@ -605,7 +619,8 @@ def retry_browser_post(request, item, operation_id):
 
 
 def progress_context(item):
-    listings = list(item.listings.select_related("connection", "browser_account"))
+    listings = list(item.listings.select_related("connection", "browser_account", "draft", "item"))
+    handoffs = set(assisted_marketplaces.pending_handoffs(item).values_list("listing_id", flat=True))
     checks = item.operations.filter(browser_account__marketplace__in=MANAGED,
                                     kind__in=[OperationKind.PUBLISH, OperationKind.SYNC]).select_related("browser_account")
     checks = list(checks.filter(state__in=UNRESOLVED_POST).order_by("-created_at"))
@@ -620,6 +635,8 @@ def progress_context(item):
                                    "view": fallback, "working": op.state in IN_PROGRESS})
     for listing in listings:
         listing.manage_url = seller_dashboard(listing)
+        listing.guided_handoff = assisted_marketplaces.handoff_details(listing) if listing.pk in handoffs else None
+        listing.guided_status = listing.channel in GUIDED and listing.remote_id and listing.state not in Listing.CLOSED
         listing.browser_check = next((op for op in checks if op.listing_id == listing.pk and op.state in IN_PROGRESS), None)
         listing.can_check_browser = (listing.channel in MANAGED and listing.browser_account_id and listing.remote_id
                                      and listing.state in {ListingState.ACTIVE, ListingState.PENDING})
@@ -670,15 +687,18 @@ def assets(request, item_id, draft_id):
     output = io.BytesIO()
     data = draft.snapshot
     with zipfile.ZipFile(output, "w") as package:
+        attributes = (assisted_marketplaces.attribute_rows(item, draft) if draft.channel in GUIDED
+                      else [("Category", data["category"]), ("Delivery", data["shipping"])])
         package.writestr("listing.txt", "\n".join([data["title"], "", data["body"], "", f"Price: USD {data['price']}",
-                                                  f"Category: {data['category']}", f"Delivery: {data['shipping']}",
+                                                  *(f"{label}: {value}" for label, value in attributes),
                                                   *([f"Local market: {data['local_market']}"] if data.get("local_market") else [])]))
         try:
             files = file_payloads(item, data["photo_ids"], data.get("photo_manifest"))
         except ProviderError as error:
             raise Http404(str(error)) from None
         for index, photo in enumerate(files, start=1):
-            package.writestr(f"photo-{index}.jpg", photo["buffer"])
+            name = photo["name"] if draft.channel in GUIDED else f"photo-{index}.jpg"
+            package.writestr(name, photo["buffer"])
     output.seek(0)
     return FileResponse(output, as_attachment=True, filename=f"{item.sku}-{draft.channel}.zip")
 
@@ -784,8 +804,9 @@ def connections(request):
         "connections": [(row, DefaultsForm(row.channel, initial=row.defaults), owned_inventory_available(row)) for row in rows],
         "browser_integrations": browser_integrations(request.user),
         "facebook_integration": facebook_integration(request.user),
+        "guided_integrations": [(channel, ASSISTED[channel][0], assisted_marketplaces.TERMS[channel]) for channel in GUIDED],
         "pending_integrations": [channel for channel in Channel
-                                 if channel not in DIRECT and channel not in (*BROWSER_CHANNELS, Channel.FACEBOOK)],
+                                 if channel not in DIRECT and channel not in (*BROWSER_CHANNELS, Channel.FACEBOOK, *GUIDED)],
         "ebay_app": ebay_app, "ebay_env": ebay_env, "ebay_keysets": ebay_keysets,
         "ebay_callback": credentials.oauth_callback_url(Channel.EBAY),
         "ebay_form": EbaySettingsForm(initial={

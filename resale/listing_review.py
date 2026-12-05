@@ -11,11 +11,11 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from . import marketplace_config, workflow_craigslist, workflow_facebook, workflow_offerup
+from . import assisted_marketplaces, marketplace_config, workflow_craigslist, workflow_facebook, workflow_offerup
 from .browser_settings import BROWSER_CHANNELS, integration_accounts
-from .channels import DIRECT, publish_environment
+from .channels import DIRECT, GUIDED, publish_environment
 from .drafts import DraftForm, draft_digest, eligibility, preview
-from .models import Channel, Connection, Item, Listing, ListingDraft, Operation, OperationKind, OperationState
+from .models import Channel, Connection, Item, Listing, ListingDraft, ListingState, Operation, OperationKind, OperationState
 from .operations import approve_publish
 from .photo_manifest import file_payloads
 from .providers.base import ProviderError
@@ -54,7 +54,7 @@ def has_pending_post(item, channel):
 
 
 def publishing_accounts(request, connections):
-    sellers = {**connections, **browser_sellers(request)}
+    sellers = {**dict.fromkeys(GUIDED), **connections, **browser_sellers(request)}
     facebook = workflow_facebook.publishing_account(request.user)
     if facebook:
         sellers[Channel.FACEBOOK] = facebook
@@ -71,13 +71,16 @@ def rows_for(request, item, connections):
         connection = sellers[channel]
         initial = drafts[channel].snapshot if channel in drafts else draft_values(item, channel, connection)
         allowed = eligibility(item, channel) and channel not in open_listings and not has_pending_post(item, channel)
-        yield {"channel": channel, "account": str(connection.account if channel in DIRECT else connection.label),
+        account = "Manual completion" if channel in GUIDED else str(connection.account if channel in DIRECT else connection.label)
+        yield {"channel": channel, "account": account,
                "environment": connection.environment if channel in DIRECT else "", "allowed": allowed,
                "form": DraftForm(channel, prefix=channel, initial=initial), "current": open_listings.get(channel)}
 
 
 def draft_values(item, channel, seller):
-    if channel in DIRECT:
+    if channel in GUIDED:
+        defaults = {}
+    elif channel in DIRECT:
         defaults = seller.defaults
     else:
         defaults = seller.listing_defaults
@@ -92,8 +95,14 @@ def editable_draft(item, channel, seller):
     if has_pending_post(item, channel):
         raise ValidationError(f"Verify the pending {Channel(channel).label} attempt before preparing another listing.")
     draft = item.drafts.filter(channel=channel, revision=item.revision, listing__isnull=True).order_by("-pk").first()
-    return draft or ListingDraft.objects.create(item=item, channel=channel, revision=item.revision,
-                                                snapshot=draft_values(item, channel, seller))
+    if draft:
+        return draft
+    previous = None
+    if channel in GUIDED:
+        previous = item.drafts.filter(channel=channel, revision=item.revision,
+                                      listing__state=ListingState.CANCELED).order_by("-pk").first()
+    return ListingDraft.objects.create(item=item, channel=channel, revision=item.revision,
+                                       snapshot=previous.snapshot if previous else draft_values(item, channel, seller))
 
 
 def validated_snapshot(form, floor):
@@ -128,7 +137,7 @@ def begin(request, item):
     chosen = set(request.POST.getlist("marketplace"))
     sellers = publishing_accounts(request, connections_for(item.owner))
     if not chosen or not chosen <= sellers.keys():
-        raise ValidationError("Select at least one connected marketplace.")
+        raise ValidationError("Select at least one available marketplace.")
     photo_ids = list(item.photos.values_list("pk", flat=True))
     drafts = []
     for channel in Channel:
@@ -155,7 +164,8 @@ def begin(request, item):
         for draft in drafts:
             draft.refresh_from_db()
     request.session[SESSION_KEY] = {"item": str(item.pk), "revision": item.revision, "photos": photo_ids, "entries": [
-        {"draft": draft.pk, "channel": draft.channel, "seller": sellers[draft.channel].pk, "digest": draft_digest(draft)}
+        {"draft": draft.pk, "channel": draft.channel, "seller": getattr(sellers[draft.channel], "pk", None),
+         "digest": draft_digest(draft)}
         for draft in drafts
     ]}
     url = reverse("listing_review", args=[item.pk])
@@ -209,6 +219,8 @@ def review_page(request, item_id):
     return render(request, "resale/listing_review.html", {
         "item": item, "rows": rows,
         "browser_channels": BROWSER_CHANNELS,
+        "guided_channels": GUIDED,
+        "guided_only": all(entry["channel"] in GUIDED for entry in selected["entries"]),
         "facebook_managed_browser": managed_browser(),
         "ready": review_ready(selected),
         "auto_prepare": request.GET.get("prepare") == "1",
@@ -351,6 +363,8 @@ def publish(request, item_id):
         facebook = None
         for entry in selected["entries"]:
             channel = entry["channel"]
+            if channel in GUIDED:
+                continue
             if channel in DIRECT:
                 if channel not in api or api[channel].pk != entry["seller"]:
                     raise ValidationError("A seller connection changed. Preview the selected marketplaces again.")
@@ -369,12 +383,15 @@ def publish(request, item_id):
             item = Item.objects.select_for_update().get(owner=request.user, pk=item.pk)
             selected, drafts = selection(request, item)
             api_ids = [draft.pk for draft in drafts.values() if draft.channel in DIRECT]
+            guided_drafts = [draft for draft in drafts.values() if draft.channel in GUIDED]
             if api_ids:
                 approve_publish(item, api_ids)
             if facebook:
                 account = workflow_facebook.seller_accounts(request.user).select_for_update().filter(pk=facebook["seller"]).first()
                 draft = drafts[facebook["draft"]]
                 workflow_facebook.queue_publication(item, draft, account, draft.snapshot["condition_code"], draft.snapshot["location"])
+            for draft in guided_drafts:
+                assisted_marketplaces.start_handoff(item, draft)
             if api_ids or facebook:
                 from .tasks import notify_worker
                 notify_worker()
@@ -392,6 +409,8 @@ def publish(request, item_id):
             messages.info(request, "API publication queued. Active marketplaces appear after verification.")
         if facebook:
             messages.info(request, "Facebook publication queued. Sell Hub will check the listing in Selling.")
+        if guided_drafts:
+            return redirect(reverse("detail", args=[item.pk]) + "#channels")
     except (ValidationError, ProviderError, ViewerError, IntegrityError) as error:
         messages.error(request, error.messages[0] if isinstance(error, ValidationError) else
                        "A matching listing or attempt already exists." if isinstance(error, IntegrityError) else str(error))

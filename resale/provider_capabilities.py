@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from django.conf import settings
 
-from .channels import DIRECT, publish_environment
+from .channels import DIRECT, GUIDED, publish_environment
 from .marketplace_config import has_matching_application
 from .models import Channel, SellerEnvironment
 from .providers.base import ProviderError
@@ -96,6 +96,12 @@ def capability_rows(owner_id, connections, browsers):
                                                "Read available" if inventory else "Permission required",
                                                "Owner records sale", "In Facebook", "In Facebook"),
                                               "Fixture tested · credentialed acceptance pending")
+        elif channel in GUIDED:
+            yield MarketplaceCapabilities(channel.label, "Guided posting", "", "US",
+                                          ("Prepare in Sell Hub · owner posts", "Seller dashboard", "Owner checks",
+                                           "Owner confirms", "Owner links each URL", "Owner reports sale",
+                                           "On marketplace", "On marketplace"),
+                                          "Sell Hub workflow tested · marketplace status owner reported")
         else:
             yield MarketplaceCapabilities(channel.label, "Assisted", "", "",
                                           ("Owner posts", "Owner edits", "Owner checks", "Owner confirms",

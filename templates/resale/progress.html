@@ -19,8 +19,11 @@
   {% for listing in listings %}
   <article class="listing">
     <div class="section-head">
-      <strong>{{ listing.get_channel_display }}</strong><span class="pill {{ listing.state }}">{% if listing.state == 'ended' and listing.observed_state == 'expired' %}Expired{% else %}{{ listing.get_state_display }}{% endif %}</span>
+      <strong>{{ listing.get_channel_display }}</strong><span class="pill {{ listing.state }}">{% if listing.guided_handoff %}Manual posting{% elif listing.state == 'ended' and listing.observed_state == 'expired' %}Expired{% else %}{{ listing.get_state_display }}{% endif %}</span>
     </div>
+    {% if listing.guided_handoff %}
+    {% include 'resale/guided_handoff.html' %}
+    {% else %}
     {% if listing.browser_check %}
       <p role="status">{% if listing.state == 'active' %}Checking {{ listing.get_channel_display }} listing status{% else %}Verification of {{ listing.get_channel_display }} post in progress{% endif %}</p>
     {% endif %}
@@ -32,6 +35,22 @@
     {% if listing.connection %}<small>{{ listing.connection.environment|capfirst }} · {{ listing.connection.account }}</small>{% endif %}
     {% if listing.last_verified_at %}<small>{{ listing.last_verified_at|date:"M j, H:i T" }} · {% if listing.verification_source == 'owner' %}Owner reported{% else %}Marketplace read-back{% endif %} · {{ listing.get_observed_state_display }}</small>{% endif %}
     {% if listing.last_error %}<p class="muted">{{ listing.last_error }}</p>{% endif %}
+    {% if listing.guided_status %}
+    <details><summary>Record marketplace status</summary>
+      <form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="flow">
+        {% csrf_token %}<input type="hidden" name="action" value="guided_status">
+        <label>Status shown on {{ listing.get_channel_display }}
+          <select name="outcome" required>
+            <option value="">Choose a status</option><option value="active">Still active</option>
+            <option value="sold">Sold</option><option value="ended">Removed or unavailable</option>
+            <option value="unknown">Could not confirm</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> I checked this exact listing.</label>
+        <div><button>Save status</button></div>
+      </form>
+    </details>
+    {% endif %}
     {% if listing.can_check_browser and not listing.browser_check %}
     <form method="post" action="{% url 'listing_action' item.pk listing.pk %}" class="inline">{% csrf_token %}
       <button name="action" value="sync">Check status</button>
@@ -54,6 +73,7 @@
       {% csrf_token %}<a href="{% url 'interactive_viewer' listing.browser_account_id %}" target="_blank" rel="noopener">Open Craigslist browser</a>
       <button>Verify Craigslist removal</button>
     </form>
+    {% endif %}
     {% endif %}
   </article>
   {% empty %}

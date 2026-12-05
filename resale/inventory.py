@@ -44,6 +44,7 @@ def audit(item, action, *, actor=None, source="owner", **details):
 
 
 def check_edit(item, version=None):
+    from .assisted_marketplaces import pending_handoffs
     from .workflow_verification import standalone_posts
 
     if item.frozen:
@@ -56,6 +57,8 @@ def check_edit(item, version=None):
         raise ValidationError("Wait for publication to finish before editing this item.")
     if standalone_posts().filter(item=item, state=OperationState.MANUAL).exists():
         raise ValidationError("Resolve the unverified marketplace post before editing the approved item.")
+    if pending_handoffs(item).exists():
+        raise ValidationError("Finish or clear the manual posting handoff before editing the approved item.")
 
 
 def invalidate(item, *, review=False):
