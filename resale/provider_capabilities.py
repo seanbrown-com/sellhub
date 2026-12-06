@@ -8,7 +8,7 @@ from .models import Channel, SellerEnvironment
 from .providers.base import ProviderError
 from .providers.facebook import available_for as facebook_opentabs_available
 from .workflow_capabilities import has_attestation
-from .workflow_viewer import craigslist_browser_enabled, craigslist_viewer_allowed
+from .workflow_viewer import composer_viewer_allowed, craigslist_browser_enabled, craigslist_viewer_allowed
 
 
 OWNED_SCOPES = {Channel.REVERB: "read_listings", Channel.ETSY: "listings_r"}
@@ -97,11 +97,16 @@ def capability_rows(owner_id, connections, browsers):
                                                "Owner records sale", "In Facebook", "In Facebook"),
                                               "Fixture tested · credentialed acceptance pending")
         elif channel in GUIDED:
-            yield MarketplaceCapabilities(channel.label, "Guided posting", "", "US",
-                                          ("Prepare in Sell Hub · owner posts", "Seller dashboard", "Owner checks",
-                                           "Owner confirms", "Owner links each URL", "Owner reports sale",
-                                           "On marketplace", "On marketplace"),
-                                          "Sell Hub workflow tested · marketplace status owner reported")
+            composers = [account for account in registered if composer_viewer_allowed(account)]
+            for account in composers or [None]:
+                yield MarketplaceCapabilities(
+                    channel.label, "Experimental browser preparation" if account else "Guided posting",
+                    account.label if account else "", "US",
+                    ("Fill and attach in browser · owner posts" if account else "Prepare in Sell Hub · owner posts",
+                     "Seller dashboard", "Owner checks", "Owner confirms", "Owner links each URL", "Owner reports sale",
+                     "On marketplace", "On marketplace"),
+                    "Local Chromium fixtures tested · marketplace status owner reported",
+                )
         else:
             yield MarketplaceCapabilities(channel.label, "Assisted", "", "",
                                           ("Owner posts", "Owner edits", "Owner checks", "Owner confirms",

@@ -1,6 +1,7 @@
 import re
 from urllib.parse import urlsplit, urlunsplit
 
+from deploy.viewer_policy import SELLER_COMPOSERS
 from django.core.exceptions import ValidationError
 
 from .models import Channel, MarketplaceEnvironment, SellerEnvironment
@@ -11,11 +12,11 @@ ASSISTED = {
     Channel.CRAIGSLIST: ("https://www.craigslist.org/about/sites", set(),
                          r"/(?:[a-z0-9]{3}/){0,2}(?:d/[^/]+/)?(\d{5,})\.html/?"),
     Channel.FACEBOOK: ("https://www.facebook.com/marketplace/create/item", {"facebook.com", "www.facebook.com", "m.facebook.com"}, r"/marketplace/item/(\d+)/?"),
-    Channel.MERCARI: ("https://www.mercari.com/sell/", {"mercari.com", "www.mercari.com"}, r"/us/item/(m\d+)/?"),
+    Channel.MERCARI: (SELLER_COMPOSERS["mercari"], {"mercari.com", "www.mercari.com"}, r"/us/item/(m\d+)/?"),
     Channel.OFFERUP: ("https://offerup.com/", {"offerup.com", "www.offerup.com"}, r"/item/detail/([a-fA-F0-9-]{36})/?"),
-    Channel.VINTED: ("https://www.vinted.com/items/new", {"vinted.com", "www.vinted.com"}, r"/items/(\d+)(?:-[^/]+)?/?"),
-    Channel.DEPOP: ("https://www.depop.com/products/create/", {"depop.com", "www.depop.com"}, r"/products/([a-zA-Z0-9_]+-[a-zA-Z0-9][a-zA-Z0-9_-]*)/?"),
-    Channel.POSHMARK: ("https://poshmark.com/create-listing", {"poshmark.com", "www.poshmark.com"}, r"/listing/(?:[^/]+-)?([a-fA-F0-9]{24})/?"),
+    Channel.VINTED: (SELLER_COMPOSERS["vinted"], {"vinted.com", "www.vinted.com"}, r"/items/(\d+)(?:-[^/]+)?/?"),
+    Channel.DEPOP: (SELLER_COMPOSERS["depop"], {"depop.com", "www.depop.com"}, r"/products/([a-zA-Z0-9_]+-[a-zA-Z0-9][a-zA-Z0-9_-]*)/?"),
+    Channel.POSHMARK: (SELLER_COMPOSERS["poshmark"], {"poshmark.com", "www.poshmark.com"}, r"/listing/(?:[^/]+-)?([a-fA-F0-9]{24})/?"),
 }
 
 

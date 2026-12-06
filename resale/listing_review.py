@@ -12,7 +12,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from . import assisted_marketplaces, marketplace_config, workflow_craigslist, workflow_facebook, workflow_offerup
-from .browser_settings import BROWSER_CHANNELS, integration_accounts
+from .browser_settings import BROWSER_CHANNELS, composer_accounts, integration_accounts
 from .channels import DIRECT, GUIDED, publish_environment
 from .drafts import DraftForm, draft_digest, eligibility, preview
 from .models import Channel, Connection, Item, Listing, ListingDraft, ListingState, Operation, OperationKind, OperationState
@@ -64,6 +64,7 @@ def publishing_accounts(request, connections):
 
 def rows_for(request, item, connections):
     sellers = publishing_accounts(request, connections)
+    composers = {account.marketplace for account in composer_accounts(item.owner)}
     drafts = {draft.channel: draft for draft in item.drafts.filter(revision=item.revision).order_by("pk")}
     open_listings = {listing.channel: listing for listing in item.listings.exclude(state__in=Listing.CLOSED)}
     for channel in Channel:
@@ -72,8 +73,12 @@ def rows_for(request, item, connections):
         connection = sellers[channel]
         initial = drafts[channel].snapshot if channel in drafts else draft_values(item, channel, connection)
         allowed = eligibility(item, channel) and channel not in open_listings and not has_pending_post(item, channel)
-        account = "Manual completion" if channel in GUIDED else str(connection.account if channel in DIRECT else connection.label)
-        mode = "preview" if channel in REVIEW_CHANNELS else "api" if channel in DIRECT else "manual"
+        if channel in GUIDED:
+            account = "Browser preparation" if channel in composers else "Seller handoff"
+            mode = "composer" if channel in composers else "manual"
+        else:
+            account = str(connection.account if channel in DIRECT else connection.label)
+            mode = "api" if channel in DIRECT else "preview"
         yield {"channel": channel, "account": account,
                "environment": connection.environment if channel in DIRECT else "", "allowed": allowed, "mode": mode,
                "form": DraftForm(channel, prefix=channel, initial=initial), "current": open_listings.get(channel)}

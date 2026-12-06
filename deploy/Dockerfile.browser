@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && groupadd --gid 10002 browser \
     && useradd --uid 10002 --gid 10002 --no-create-home browser
 # Deployments can check out source with umask 077. Keep image code readable by the browser user.
-COPY --chmod=0644 deploy/browser_viewer.py deploy/browser_egress.py deploy/viewer_policy.py deploy/offerup_page.py deploy/offerup_inbox.py deploy/craigslist_page.py /opt/sellhub/deploy/
+COPY --chmod=0644 deploy/browser_viewer.py deploy/browser_egress.py deploy/viewer_policy.py deploy/offerup_page.py deploy/offerup_inbox.py deploy/craigslist_page.py deploy/seller_composer.py /opt/sellhub/deploy/
 RUN chmod 0755 /opt/sellhub /opt/sellhub/deploy
 USER browser
 WORKDIR /opt/sellhub

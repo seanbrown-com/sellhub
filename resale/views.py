@@ -24,7 +24,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django.views.decorators.http import require_POST
 
 from . import assisted_marketplaces, credentials, listing_review, marketplace_config, openai_config
-from .browser_settings import BROWSER_CHANNELS, browser_integrations, facebook_integration
+from .browser_settings import BROWSER_CHANNELS, browser_integrations, composer_accounts, facebook_integration
 from .channels import ASSISTED, DIRECT, GUIDED, publish_environment, seller_dashboard
 from .drafts import DraftForm, eligibility, item_marketplace_form, make_drafts
 from .forms import (
@@ -50,7 +50,7 @@ from .tasks import notify_worker
 from .workflow_craigslist import pending_post as pending_craigslist_post
 from .workflow_offerup import pending_post
 from .workflow_verification import MANAGED, POST_KEYS, UNRESOLVED_POST, queue_check, standalone_posts
-from .workflow_viewer import craigslist_browser_enabled, offerup_browser_enabled
+from .workflow_viewer import composer_browser_enabled, craigslist_browser_enabled, offerup_browser_enabled
 
 
 def item_channel_forms(item, data=None):
@@ -621,6 +621,7 @@ def retry_browser_post(request, item, operation_id):
 def progress_context(item):
     listings = list(item.listings.select_related("connection", "browser_account", "draft", "item"))
     handoffs = set(assisted_marketplaces.pending_handoffs(item).values_list("listing_id", flat=True))
+    composers = composer_accounts(item.owner) if handoffs and not item.frozen else []
     checks = item.operations.filter(browser_account__marketplace__in=MANAGED,
                                     kind__in=[OperationKind.PUBLISH, OperationKind.SYNC]).select_related("browser_account")
     checks = list(checks.filter(state__in=UNRESOLVED_POST).order_by("-created_at"))
@@ -636,6 +637,7 @@ def progress_context(item):
     for listing in listings:
         listing.manage_url = seller_dashboard(listing)
         listing.guided_handoff = assisted_marketplaces.handoff_details(listing) if listing.pk in handoffs else None
+        listing.composers = [account for account in composers if account.marketplace == listing.channel]
         listing.guided_status = listing.channel in GUIDED and listing.remote_id and listing.state not in Listing.CLOSED
         listing.browser_check = next((op for op in checks if op.listing_id == listing.pk and op.state in IN_PROGRESS), None)
         listing.can_check_browser = (listing.channel in MANAGED and listing.browser_account_id and listing.remote_id
@@ -804,6 +806,8 @@ def connections(request):
         "connections": [(row, DefaultsForm(row.channel, initial=row.defaults), owned_inventory_available(row)) for row in rows],
         "browser_integrations": browser_integrations(request.user),
         "facebook_integration": facebook_integration(request.user),
+        "composer_browser_enabled": composer_browser_enabled(),
+        "composer_accounts": composer_accounts(request.user),
         "guided_integrations": [(channel, ASSISTED[channel][0], assisted_marketplaces.TERMS[channel]) for channel in GUIDED],
         "pending_integrations": [channel for channel in Channel
                                  if channel not in DIRECT and channel not in (*BROWSER_CHANNELS, Channel.FACEBOOK, *GUIDED)],

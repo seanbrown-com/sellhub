@@ -15,7 +15,8 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from .models import BrowserWorkflowAccount, Channel, DemoMarketplaceListing, Item, Operation, OperationKind, OperationState
+from .channels import GUIDED
+from .models import BrowserPermissionAttestation, BrowserWorkflowAccount, Channel, DemoMarketplaceListing, Item, Operation, OperationKind, OperationState
 from .models import WorkflowActivation, WorkflowDefinition, WorkflowVersion
 from .operations import IN_PROGRESS, enqueue
 from .providers.base import ProviderError
@@ -28,7 +29,10 @@ from .workflow_schema import (
 )
 from .workflow_sessions import revoke_account, view_expires_at
 from .providers.facebook import available_for as facebook_opentabs_available, managed_browser
-from .workflow_viewer import ViewerError, craigslist_browser_enabled, live_viewer_allowed, viewer_enabled, viewer_request
+from .workflow_viewer import (
+    ViewerError, close_viewer_session, composer_browser_enabled, craigslist_browser_enabled, current_viewer,
+    live_viewer_allowed, viewer_enabled, viewer_request,
+)
 from .workflow_upload import APPROVED_PHOTOS, UPLOAD_CONSTRAINTS, default_upload
 
 
@@ -337,12 +341,20 @@ def browser_accounts(request):
 
 @require_POST
 @never_cache
+@transaction.atomic
 def add_browser_account(request):
     form = BrowserAccountForm(request.POST)
     if form.is_valid():
-        _, added = BrowserWorkflowAccount.objects.get_or_create(owner=request.user, **form.cleaned_data)
-        if not added:
+        marketplace = form.cleaned_data["marketplace"]
+        if marketplace in GUIDED and not (composer_browser_enabled() and request.POST.get("composer_permission") == "on"):
+            messages.error(request, "Enable the private browser and confirm permission to prepare your own listings.")
+            return redirect("/connections/#browser-integrations")
+        account, added = BrowserWorkflowAccount.objects.get_or_create(owner=request.user, **form.cleaned_data)
+        if not added and (marketplace not in GUIDED or account.revoked_at):
             messages.error(request, "An account with this marketplace and label already exists.")
+        elif marketplace in GUIDED:
+            BrowserPermissionAttestation.objects.create(account=account, action="publish", granted=True, recorded_by=request.user)
+            messages.success(request, "Browser preparation enabled for this account.")
     else:
         messages.error(request, "Choose a marketplace and enter an account label.")
     return redirect("/connections/#browser-integrations") if request.POST.get("settings") == "1" else redirect("browser_accounts")
@@ -353,6 +365,8 @@ def add_browser_account(request):
 def revoke_browser_account(request, pk):
     account = get_object_or_404(BrowserWorkflowAccount, pk=pk, owner=request.user)
     revoke_account(account)
+    if account.marketplace in GUIDED and current_viewer(request, account.marketplace).get("account") == account.pk:
+        close_viewer_session(request, account)
     if account.marketplace == Channel.FACEBOOK and managed_browser() and facebook_opentabs_available(request.user):
         try:
             viewer_request(uuid.uuid4().hex, "reset", {"account": account.pk}, facebook=True)

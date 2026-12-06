@@ -62,6 +62,7 @@ if (marketplaceSelection) {
     submitButton.value = modes.has("preview") ? "preview" : "publish";
     if (!modes.size) submitButton.textContent = "Select marketplaces";
     else if (modes.has("preview")) submitButton.textContent = "Preview selected";
+    else if (modes.has("composer")) submitButton.textContent = modes.has("api") ? "Publish and prepare listings" : "Prepare browser listings";
     else if (modes.has("api") && modes.has("manual")) submitButton.textContent = "Publish and start manual posting";
     else if (modes.has("api")) submitButton.textContent = "Publish selected";
     else submitButton.textContent = "Start manual posting";
@@ -267,7 +268,8 @@ if (browserControl) {
     if (pending) return;
     pending = true;
     frameRequest?.abort();
-    report(action.action === "pick" ? "Identifying the selected OfferUp field…" : "");
+    report(action.action === "pick" ? "Identifying the selected OfferUp field…" :
+      action.action === "composerphotos" ? "Attaching approved photos…" : "");
     try {
       const response = await fetch(browserControl.dataset.browserControl, {
         method: "POST",
@@ -291,6 +293,7 @@ if (browserControl) {
         return;
       }
       displayFrame(await response.blob());
+      if (action.action === "composerphotos") report("Check the marketplace preview for upload progress and photo order.");
     } catch (error) {
       report(error.message);
     } finally {
@@ -341,5 +344,11 @@ if (browserControl) {
   });
   browserControl.querySelectorAll("[data-viewer-scroll]").forEach((button) => {
     button.addEventListener("click", () => send({ action: "scroll", delta: Number(button.dataset.viewerScroll) }));
+  });
+  browserControl.querySelectorAll("[data-composer-fill]").forEach((button) => {
+    button.addEventListener("click", () => send({ action: "composerfill", field: button.dataset.composerFill }));
+  });
+  browserControl.querySelector("[data-composer-photos]")?.addEventListener("click", () => {
+    send({ action: "composerphotos" });
   });
 }

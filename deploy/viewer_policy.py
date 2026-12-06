@@ -9,6 +9,18 @@ OFFERUP_HOME = "https://offerup.com/"
 CRAIGSLIST_ACCOUNT = "https://accounts.craigslist.org/login/home"
 FACEBOOK_SELLING = "https://www.facebook.com/marketplace/you/selling"
 FACEBOOK_BRIDGE = "http://facebook-browser:3001"
+SELLER_COMPOSERS = {
+    "vinted": "https://www.vinted.com/items/new",
+    "mercari": "https://www.mercari.com/sell/",
+    "poshmark": "https://poshmark.com/create-listing",
+    "depop": "https://www.depop.com/products/create/",
+}
+COMPOSER_DOMAINS = {
+    "vinted": ("vinted.com", "vinted.net"),
+    "mercari": ("mercari.com", "mercdn.net"),
+    "poshmark": ("poshmark.com", "poshmarkcdn.com"),
+    "depop": ("depop.com",),
+}
 CRAIGSLIST_LISTING_PATH = re.compile(r"/(?:[a-z0-9]{3}/){0,2}(?:d/[^/]+/)?(\d{5,20})\.html/?")
 OFFERUP_PHOTO_HOST = "ou-thumbor-images.s3.amazonaws.com"
 DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -26,6 +38,25 @@ def craigslist_host(host):
 
 def facebook_host(host):
     return bool(host and re.fullmatch(rf"(?:{DNS_LABEL}\.)*(?:facebook\.com|facebook\.net|fbcdn\.net|fbsbx\.com)", host))
+
+
+def composer_host(marketplace, host):
+    return bool(host and any(host == domain or host.endswith("." + domain)
+                             for domain in COMPOSER_DOMAINS.get(marketplace, ())))
+
+
+def seller_page(marketplace, url):
+    host = https_hostname(url)
+    domain = COMPOSER_DOMAINS[marketplace][0]
+    return host in {domain, f"www.{domain}"}
+
+
+def composer_page(marketplace, url):
+    if not seller_page(marketplace, url):
+        return False
+    path = urlsplit(url).path.rstrip("/")
+    expected = urlsplit(SELLER_COMPOSERS[marketplace]).path.rstrip("/")
+    return path == expected
 
 
 def https_hostname(url):

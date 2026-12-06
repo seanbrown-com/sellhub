@@ -1,7 +1,9 @@
 {% extends 'base.html' %}
 {% block title %}Seller browser · Sell Hub{% endblock %}
 {% block content %}
-{% if live %}
+{% if composer_listing %}
+<a class="back" href="{% url 'detail' composer_listing.item_id %}#channels">← Return to {{ composer_listing.item }}</a>
+{% elif live %}
 <a class="back" href="{% url 'connections' %}#browser-integrations">← Browser-based integrations</a>
 {% else %}<a class="back" href="{% url 'browser_accounts' %}">← Browser accounts</a>{% endif %}
 <div class="page-title"><div><h1>{% if live %}{{ account.get_marketplace_display }} browser{% else %}Interactive demo browser{% endif %}</h1><p class="muted">{{ account.label }}</p></div></div>
@@ -20,17 +22,30 @@
     {% else %}<p class="notice">Sign in to Craigslist, then click <strong>Verify and save session</strong> below.</p>{% endif %}
   {% elif facebook %}
     <p class="notice">Sign in to Facebook and complete any verification prompts. Save the session to let the worker use the Selling page.</p>
+  {% elif composer %}
+    <p class="notice">Sign in to {{ account.get_marketplace_display }} in this browser. Complete any account prompts yourself.</p>
   {% else %}<p>Click the seller field in the browser, send <code>demo-seller</code>, then click Sign in.</p>{% endif %}
-  {% if live %}
+  {% if live and not composer %}
     <form method="post" action="{% url 'save_viewer' account.pk %}">
       {% if not facebook %}<label class="check"><input type="checkbox" name="keep_for_status_checks"{% if status_checks_until %} checked{% endif %}> Keep the encrypted session for automatic listing checks for up to 45 days</label>{% endif %}
       {% csrf_token %}<button class="primary">Verify and save session</button>
     </form>
   {% endif %}
-  <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}"{% if live %} data-browser-refresh="{% url 'viewer_frame' account.pk %}"{% endif %}>
+  {% with composer_id=composer_listing.pk %}
+  <div class="flow" data-browser-control="{% url 'viewer_control' account.pk %}{% if composer_id %}?listing={{ composer_id }}{% endif %}"{% if live %} data-browser-refresh="{% url 'viewer_frame' account.pk %}{% if composer_id %}?listing={{ composer_id }}{% endif %}"{% endif %}>
+    {% if composer_listing %}
+    <p>Click the corresponding field in the browser and use the button below to fill it. After clicking the marketplace's photo control, attach your approved photos. Check the form and photo uploads in the preview before pressing Publish in the marketplace.</p>
+    <div class="inline">
+      {% if composer_mapping %}<button type="button" data-composer-fill="mapped">Fill approved fields</button>{% endif %}
+      <button type="button" data-composer-fill="title">Fill title</button>
+      <button type="button" data-composer-fill="body">Fill description</button>
+      <button type="button" data-composer-fill="price">Fill price</button>
+      <button type="button" data-composer-photos>Attach approved photos</button>
+    </div>
+    {% endif %}
     <div class="inline">
       {% if live %}
-      <button type="button" data-viewer-home>{% if facebook %}Facebook Selling{% elif craigslist %}Craigslist account{% else %}OfferUp home{% endif %}</button>
+      <button type="button" data-viewer-home>{% if facebook %}Facebook Selling{% elif craigslist %}Craigslist account{% elif composer %}New listing{% else %}OfferUp home{% endif %}</button>
       {% if not facebook %}
       <button type="button" data-viewer-tab="main">Main tab</button>
       <button type="button" data-viewer-tab="new">New tab</button>
@@ -44,7 +59,7 @@
     </div>
     <p class="notice" role="status" data-browser-status hidden></p>
     <div id="seller-preview" class="seller-preview" data-viewer-preview>
-      <img class="browser-preview" src="{% url 'viewer_frame' account.pk %}" alt="Seller browser" tabindex="0" data-browser-image>
+      <img class="browser-preview" src="{% url 'viewer_frame' account.pk %}{% if composer_id %}?listing={{ composer_id }}{% endif %}" alt="Seller browser" tabindex="0" data-browser-image>
     </div>
     <form class="flow" data-browser-text>
       {% csrf_token %}
@@ -55,16 +70,17 @@
   {% if not live %}<form method="post" action="{% url 'save_viewer' account.pk %}">
     {% csrf_token %}<button class="primary">Verify and save session</button>
   </form>{% endif %}
-  <form method="post" action="{% url 'close_viewer' account.pk %}">
+  <form method="post" action="{% url 'close_viewer' account.pk %}{% if composer_id %}?listing={{ composer_id }}{% endif %}">
     {% csrf_token %}<button>Close browser</button>
   </form>
+  {% endwith %}
   {% endif %}
   {% if can_resume %}
   <form method="post" action="{% url 'open_viewer' account.pk %}">
     {% csrf_token %}<button name="resume" value="yes">Resume saved session</button>
   </form>
   {% endif %}
-  <form method="post" action="{% url 'open_viewer' account.pk %}">
+  <form method="post" action="{% url 'open_viewer' account.pk %}{% if composer_listing %}?listing={{ composer_listing.pk }}{% endif %}">
     {% csrf_token %}
     {% if offerup %}<label>Public OfferUp profile URL <input name="profile" type="url" maxlength="200" value="{{ account.offerup_profile }}" required></label>{% endif %}
     {% if craigslist and not account.craigslist_identity %}<label>Craigslist account email <input name="seller_email" type="email" maxlength="254" autocomplete="off" required></label>{% endif %}

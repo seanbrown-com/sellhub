@@ -12,6 +12,9 @@
   </dl>{% endif %}
   <ul>{% for instruction in handoff.instructions %}<li>{{ instruction }}</li>{% endfor %}</ul>
   <div class="inline">
+    {% for account in listing.composers %}
+    <a class="button primary" href="{% url 'interactive_viewer' account.pk %}?listing={{ listing.pk }}">Prepare in {{ account.label }} browser</a>
+    {% endfor %}
     <button type="button" data-copy="guided-title-{{ listing.pk }}">Copy title</button>
     <button type="button" data-copy="guided-description-{{ listing.pk }}">Copy description</button>
     <a class="button" href="{% url 'assets' item.pk handoff.draft.pk %}">Download copy and photos</a>

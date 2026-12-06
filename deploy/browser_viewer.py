@@ -23,9 +23,10 @@ from .offerup_page import (
     OfferUpPageError, check_page, check_post_button, listing_identity, open_posting_dialog, pick_form_label, prepare_listing, submit_listing, verify_listing,
     my_items_status, signed_in_profile, verify_status,
 )
+from .seller_composer import ComposerError, SellerComposer
 from .viewer_policy import (
-    CRAIGSLIST_ACCOUNT, OFFERUP_HOME, craigslist_url, https_hostname, offerup_status_query, offerup_upload_host,
-    offerup_url, profile_identity,
+    CRAIGSLIST_ACCOUNT, OFFERUP_HOME, SELLER_COMPOSERS, composer_host, craigslist_url, https_hostname,
+    offerup_status_query, offerup_upload_host, offerup_url, profile_identity, seller_page,
 )
 
 DEMO_VIEWPORT = {"width": 800, "height": 480}
@@ -100,7 +101,7 @@ class PhotoTransfer:
 
 
 class Viewer:
-    def __init__(self, context, page, cookie, profile, craigslist_identity=""):
+    def __init__(self, context, page, cookie, profile, craigslist_identity="", marketplace=""):
         self.context = context
         self.page = page
         self.main_tab = page
@@ -108,6 +109,9 @@ class Viewer:
         self.cookie = cookie
         self.profile = profile
         self.craigslist_identity = craigslist_identity
+        self.composer = SellerComposer(marketplace) if marketplace else None
+        if self.composer:
+            self.composer.bind(page)
         self.craigslist_preparation = None
         self.craigslist_stage_retry = None
         self.listing_review = None
@@ -118,7 +122,7 @@ class Viewer:
         self.resume_after = 0
         self.started = self.touched = time.monotonic()
         self.lock = asyncio.Lock()
-        if profile or craigslist_identity:
+        if profile or craigslist_identity or self.composer:
             context.on("page", self.remember_tab)
 
     def expired(self):
@@ -136,6 +140,8 @@ class Viewer:
         async with self.lock:
             if page.is_closed():
                 return
+            if self.composer:
+                self.composer.bind(page)
             previous = self.new_tab
             if previous is self.page and not previous.is_closed():
                 await page.close()
@@ -145,14 +151,16 @@ class Viewer:
                     await previous.close()
 
     async def select_tab(self, name):
-        if not (self.profile or self.craigslist_identity) or name not in ("main", "new"):
+        if not (self.profile or self.craigslist_identity or self.composer) or name not in ("main", "new"):
             raise ViewerError("Choose the main tab or the new tab.")
         target = self.main_tab if name == "main" else self.new_tab
         if not target or target.is_closed():
             raise ViewerError("That tab isn't open. Open the link in the marketplace first.")
         try:
-            await target.wait_for_url(craigslist_url if self.craigslist_identity else offerup_url,
-                                      wait_until="domcontentloaded", timeout=5_000)
+            matches = craigslist_url if self.craigslist_identity else offerup_url
+            if self.composer:
+                matches = lambda url: seller_page(self.composer.marketplace, url)
+            await target.wait_for_url(matches, wait_until="domcontentloaded", timeout=5_000)
         except PlaywrightError:
             raise ViewerError("That tab didn't load a marketplace page.") from None
         self.page = target
@@ -222,7 +230,13 @@ class Viewer:
 
     async def handle(self, route):
         request = route.request
-        if self.craigslist_identity:
+        if self.composer:
+            if (composer_host(self.composer.marketplace, https_hostname(request.url))
+                    and (not request.is_navigation_request() or seller_page(self.composer.marketplace, request.url))):
+                await route.continue_()
+            else:
+                await route.abort()
+        elif self.craigslist_identity:
             if craigslist_url(request.url) and (not self.read_only or request.method in {"GET", "HEAD", "OPTIONS"}):
                 await route.continue_()
             else:
@@ -414,11 +428,13 @@ class Viewer:
                 await self.page.go_back(wait_until="domcontentloaded", timeout=8_000)
             elif action == "tab":
                 await self.select_tab(data.get("name"))
-            elif action == "home" and (self.profile or self.craigslist_identity):
+            elif action == "home" and (self.profile or self.craigslist_identity or self.composer):
                 if self.main_tab.is_closed():
                     raise ViewerError("The main tab was closed. Reopen or resume the viewer.")
-                await self.main_tab.goto(CRAIGSLIST_ACCOUNT if self.craigslist_identity else OFFERUP_HOME,
-                                         wait_until="domcontentloaded", timeout=10_000)
+                home = CRAIGSLIST_ACCOUNT if self.craigslist_identity else OFFERUP_HOME
+                if self.composer:
+                    home = SELLER_COMPOSERS[self.composer.marketplace]
+                await self.main_tab.goto(home, wait_until="domcontentloaded", timeout=10_000)
                 self.page = self.main_tab
             elif action == "scroll":
                 amount = data.get("delta")
@@ -429,6 +445,13 @@ class Viewer:
                 return await self.craigslist_command(action, data)
             elif action == "capturereview":
                 return await self.capture_listing_review(data)
+            elif action == "composerfill" and self.composer:
+                if "fields" in data:
+                    await self.composer.fill_mapped(self.page, data["fields"])
+                else:
+                    await self.composer.fill(self.page, data.get("field"), data.get("value"))
+            elif action == "composerphotos" and self.composer:
+                await self.composer.upload(self.page, data.get("photos"))
             elif action == "reviewimage":
                 if not self.listing_review or self.listing_review[0] != data.get("review"):
                     raise ViewerError("Capture the current listing preview again.")
@@ -614,13 +637,21 @@ class ViewerService:
                     raise ViewerError("The browser viewer is busy. Try again shortly.")
                 cookie, profile = data.get("cookie"), data.get("profile")
                 craigslist = data.get("craigslist_identity", "")
+                marketplace = data.get("composer", "")
+                if marketplace and (not isinstance(marketplace, str) or marketplace not in SELLER_COMPOSERS
+                                    or craigslist or profile or cookie or "storage" in data):
+                    raise ViewerError("The seller composer request is invalid.")
                 proxy = os.environ.get("CRAIGSLIST_VIEWER_PROXY" if craigslist else "OFFERUP_VIEWER_PROXY", "")
+                if marketplace:
+                    if os.environ.get("SELLHUB_COMPOSER_VIEWER_ENABLED") != "1":
+                        raise ViewerError("The private seller composer egress service is unavailable.")
+                    proxy = f"http://{marketplace}-composer-egress:3002"
                 if craigslist and (not isinstance(craigslist, str) or not re.fullmatch(r"[a-f0-9]{64}", craigslist)
                                    or profile or not proxy):
                     raise ViewerError("Craigslist's private egress service or seller binding is unavailable.")
                 if profile and (not isinstance(profile, str) or profile_identity(profile) != profile or not proxy):
                     raise ViewerError("OfferUp's private egress service or seller profile is unavailable.")
-                live = profile or craigslist
+                live = profile or craigslist or marketplace
                 if not live and (not isinstance(cookie, str) or not re.fullmatch(
                     r"sellhub_demo_seller=[A-Za-z0-9_.:-]+; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=7200",
                     cookie,
@@ -634,14 +665,14 @@ class ViewerService:
                 )
                 try:
                     page = await context.new_page()
-                    viewer = Viewer(context, page, cookie, profile, craigslist)
+                    viewer = Viewer(context, page, cookie, profile, craigslist, marketplace)
                     await context.route("**/*", viewer.handle)
-                    if craigslist:
+                    if craigslist or marketplace:
                         async def close_socket(socket):
                             await socket.close()
 
                         await context.route_web_socket("**/*", close_socket)
-                    home = CRAIGSLIST_ACCOUNT if craigslist else OFFERUP_HOME if profile else SIGNIN_URL
+                    home = SELLER_COMPOSERS.get(marketplace) or (CRAIGSLIST_ACCOUNT if craigslist else OFFERUP_HOME if profile else SIGNIN_URL)
                     await page.goto(home, wait_until="domcontentloaded", timeout=10_000)
                     self.viewers[key] = viewer
                 except Exception:
@@ -717,7 +748,8 @@ def make_handler(service, loop, secret, *, bridge_tools=()):
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = {"prepare": 28 * 1024 * 1024, "clphotos": 28 * 1024 * 1024,
                          "inbox": 512 * 1024, "listingstatus": 512 * 1024, "start": 512 * 1024, "clfill": 64 * 1024, "clstart": 64 * 1024,
-                         "capturereview": 64 * 1024, "clstage": 28 * 1024 * 1024}.get(
+                         "capturereview": 64 * 1024, "clstage": 28 * 1024 * 1024,
+                         "composerfill": 64 * 1024, "composerphotos": 28 * 1024 * 1024}.get(
                     match[2] if match else "", 4096,
                 )
                 if not match or not 0 < size <= limit:
@@ -733,10 +765,10 @@ def make_handler(service, loop, secret, *, bridge_tools=()):
                 result = future.result(timeout={"inbox": 48, "listingstatus": 38, "prepare": 40, "publish": 32,
                                                 "readback": 26, "status": 26, "clverify": 24, "clended": 24,
                                                 "clstart": 48, "clfill": 28, "clphotos": 36, "clpublish": 24,
-                                                "clstage": 49}.get(match[2], 14))
+                                                "clstage": 49, "composerphotos": 17}.get(match[2], 14))
             except (OfferUpPageError, CraigslistPageError) as error:
                 self.reply(409, {"error": str(error), "code": error.code})
-            except ViewerError as error:
+            except (ViewerError, ComposerError) as error:
                 self.reply(409, {"error": str(error)})
             except Exception:
                 future.cancel()

@@ -107,14 +107,37 @@
     </section>
   </div>
   <section class="panel flow" aria-labelledby="guided-integrations-heading">
-    <h3 id="guided-integrations-heading">Manual completion</h3>
-    <p>Prepare copy and photos in Inventory, then post and confirm the listing on the marketplace.</p>
+    <h3 id="guided-integrations-heading">{% if composer_browser_enabled %}Experimental browser preparation{% else %}Seller posting handoffs{% endif %}</h3>
+    {% if composer_browser_enabled %}
+    <p>Enter approved copy and attach photos in the private browser. Review the listing there and submit it yourself.</p>
+    {% else %}
+    <p>Enable the seller composer service to prepare listings in the private browser. You can also take approved copy and photos from Inventory to the marketplace.</p>
+    {% endif %}
     {% for channel, composer, terms in guided_integrations %}
-    <div class="marketplace-row">
-      <strong>{{ channel.label }}</strong>
-      <a href="{{ composer }}" target="_blank" rel="noopener">Open {{ channel.label }} ↗</a>
-      <a href="{{ terms }}" target="_blank" rel="noopener">Marketplace terms ↗</a>
-    </div>
+    <article class="listing flow" id="{{ channel }}">
+      <div class="inline"><h4>{{ channel.label }}</h4>
+        <a href="{{ composer }}" target="_blank" rel="noopener">Open {{ channel.label }} ↗</a>
+        <a href="{{ terms }}" target="_blank" rel="noopener">Marketplace terms ↗</a>
+      </div>
+      {% if composer_browser_enabled %}
+      {% for account in composer_accounts %}{% if account.marketplace == channel %}
+      <div class="inline">
+        <strong>{{ account.label }}</strong>
+        <a href="{% url 'browser_listing_setup' account.pk %}">Listing Setup</a>
+        <a href="{% url 'interactive_viewer' account.pk %}">Interactive browser</a>
+        <form method="post" action="{% url 'revoke_browser_account' account.pk %}">
+          {% csrf_token %}<input type="hidden" name="settings" value="1"><button>Revoke account</button>
+        </form>
+      </div>
+      {% endif %}{% endfor %}
+      <form class="flow" method="post" action="{% url 'add_browser_account' %}">
+        {% csrf_token %}<input type="hidden" name="settings" value="1"><input type="hidden" name="marketplace" value="{{ channel }}">
+        <label>Account label <input name="label" maxlength="100" required></label>
+        <label class="check"><input type="checkbox" name="composer_permission" required> I reviewed the marketplace terms and have permission to use browser preparation on my own account.</label>
+        <div><button>Add seller account</button></div>
+      </form>
+      {% endif %}
+    </article>
     {% endfor %}
   </section>
 </section>

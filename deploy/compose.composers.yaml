@@ -1,0 +1,48 @@
+x-composer-egress: &composer-egress
+  build:
+    context: .
+    dockerfile: deploy/Dockerfile.browser
+  command: ["python", "-m", "deploy.browser_egress"]
+  networks: [composer_viewer_egress, composer_egress]
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 100
+  mem_limit: 128m
+  restart: unless-stopped
+
+services:
+  web:
+    environment:
+      SELLHUB_COMPOSER_VIEWER_ENABLED: "1"
+
+  browser-viewer:
+    environment:
+      SELLHUB_COMPOSER_VIEWER_ENABLED: "1"
+    networks: [composer_viewer_egress]
+
+  vinted-composer-egress:
+    <<: *composer-egress
+    environment:
+      SELLHUB_VIEWER_MARKETPLACE: vinted
+
+  mercari-composer-egress:
+    <<: *composer-egress
+    environment:
+      SELLHUB_VIEWER_MARKETPLACE: mercari
+
+  poshmark-composer-egress:
+    <<: *composer-egress
+    environment:
+      SELLHUB_VIEWER_MARKETPLACE: poshmark
+
+  depop-composer-egress:
+    <<: *composer-egress
+    environment:
+      SELLHUB_VIEWER_MARKETPLACE: depop
+
+networks:
+  composer_viewer_egress:
+    internal: true
+  composer_egress:

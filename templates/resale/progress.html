@@ -19,7 +19,7 @@
   {% for listing in listings %}
   <article class="listing">
     <div class="section-head">
-      <strong>{{ listing.get_channel_display }}</strong><span class="pill {{ listing.state }}">{% if listing.guided_handoff %}Manual posting{% elif listing.state == 'ended' and listing.observed_state == 'expired' %}Expired{% else %}{{ listing.get_state_display }}{% endif %}</span>
+      <strong>{{ listing.get_channel_display }}</strong><span class="pill {{ listing.state }}">{% if listing.composers %}Browser preparation{% elif listing.guided_handoff %}Manual posting{% elif listing.state == 'ended' and listing.observed_state == 'expired' %}Expired{% else %}{{ listing.get_state_display }}{% endif %}</span>
     </div>
     {% if listing.guided_handoff %}
     {% include 'resale/guided_handoff.html' %}

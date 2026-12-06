@@ -1,6 +1,6 @@
 import json
 import uuid
-from base64 import b64decode
+from base64 import b64decode, b64encode
 
 import httpx
 from deploy.craigslist_page import seller_fingerprint
@@ -12,12 +12,19 @@ from django.core.validators import validate_email
 from django.db import transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_POST
 
-from .models import BrowserPermissionAttestation, BrowserWorkflowAccount, BrowserWorkflowSession, Channel
+from .assisted_marketplaces import HANDOFF
+from .channels import GUIDED
+from .models import (
+    BrowserPermissionAttestation, BrowserWorkflowAccount, BrowserWorkflowSession, Channel, Item, Listing,
+    ListingState, OperationKind, OperationState,
+)
+from .photo_manifest import file_payloads
 from .providers.base import ProviderError
 from .providers.facebook import available_for as facebook_available, managed_browser
 from .workflow_capabilities import capabilities, has_attestation
@@ -36,6 +43,32 @@ def viewer_enabled():
 
 def offerup_browser_enabled():
     return viewer_enabled() and settings.OFFERUP_VIEWER_ENABLED
+
+
+def composer_browser_enabled():
+    return viewer_enabled() and settings.COMPOSER_VIEWER_ENABLED
+
+
+def composer_viewer_allowed(account):
+    return (composer_browser_enabled() and account.marketplace in GUIDED and not account.revoked_at
+            and has_attestation(account, "publish"))
+
+
+def composer_listing(account, listing_id):
+    if (not isinstance(listing_id, str) or not listing_id.isascii() or not listing_id.isdigit()
+            or len(listing_id) > 18 or not composer_viewer_allowed(account)):
+        raise Http404
+    listing = get_object_or_404(
+        Listing.objects.select_related("item", "draft").exclude(item__status__in=Item.FROZEN),
+        pk=listing_id, item__owner=account.owner, channel=account.marketplace, state=ListingState.PENDING, remote_id="",
+        operations__kind=OperationKind.PUBLISH, operations__state=OperationState.MANUAL,
+        operations__key=HANDOFF + listing_id,
+    )
+    item, draft = listing.item, listing.draft
+    if (not draft or not draft.approved_at or not item.approved_at or draft.revision != item.revision
+            or draft.snapshot.get("approved_floor") != str(item.floor)):
+        raise Http404
+    return listing
 
 
 def viewer_account(request, pk, *, lock=False):
@@ -67,16 +100,21 @@ def craigslist_viewer_allowed(account, action=None):
 
 
 def live_viewer_allowed(account):
-    return offerup_viewer_allowed(account) or craigslist_viewer_allowed(account)
+    return offerup_viewer_allowed(account) or craigslist_viewer_allowed(account) or composer_viewer_allowed(account)
 
 
 def current_viewer(request, marketplace):
-    return request.session.get("marketplace_viewers", {}).get(marketplace) or request.session.get("browser_viewer", {})
+    viewers = request.session.get("marketplace_viewers", {})
+    if marketplace in GUIDED:
+        return viewers.get(marketplace, {})
+    return viewers.get(marketplace) or request.session.get("browser_viewer", {})
 
 
 def viewer_id(request, account):
     current = current_viewer(request, account.marketplace)
     if current.get("account") != account.pk:
+        raise Http404
+    if account.marketplace in GUIDED and current.get("listing") != request.GET.get("listing"):
         raise Http404
     return current["id"]
 
@@ -92,7 +130,7 @@ def viewer_request(key, action, data=None, *, facebook=False):
             timeout=httpx.Timeout(
                 {"inbox": 52, "listingstatus": 42, "prepare": 42, "publish": 34, "readback": 28, "status": 28,
                  "sessionstatus": 4, "clstart": 50, "clfill": 30, "clphotos": 38, "clverify": 26, "clended": 26,
-                 "clpublish": 26, "clstage": 51}.get(action, 16),
+                 "clpublish": 26, "clstage": 51, "composerphotos": 19}.get(action, 16),
                 connect=3,
             ), trust_env=False,
         )
@@ -129,16 +167,22 @@ def interactive_viewer(request, pk):
     offerup = account.marketplace == Channel.OFFERUP
     craigslist = account.marketplace == Channel.CRAIGSLIST
     facebook = account.marketplace == Channel.FACEBOOK
-    live = offerup or craigslist or facebook
+    composer = account.marketplace in GUIDED
+    listing_id = request.GET.get("listing") if composer else None
+    listing = composer_listing(account, listing_id) if listing_id else None
+    live = offerup or craigslist or facebook or composer
     current = current_viewer(request, account.marketplace)
     active = current.get("account") == account.pk and bool(current.get("id"))
+    if composer:
+        active = active and current.get("listing") == listing_id
     verified = (viewer_session_status(current["id"], facebook=True) if facebook
                 else viewer_session_status(current["id"])) if live and active else None
     saved = getattr(account, "browser_session", None)
     now = timezone.now()
     return render(request, "resale/interactive_viewer.html", {
         "account": account, "active": active and (not live or verified is not None), "offerup": offerup,
-        "craigslist": craigslist, "facebook": facebook, "live": live,
+        "craigslist": craigslist, "facebook": facebook, "composer": composer, "composer_listing": listing, "live": live,
+        "composer_mapping": listing and all(account.listing_defaults.get(field) for field in ("title", "body", "price")),
         "viewer_verified": verified, "viewer_needs_resume": live and active and verified is None,
         "can_pick": offerup_viewer_allowed(account, "publish"),
         "can_resume": live and bool(saved and saved.remote_identity and saved.expires_at > now),
@@ -153,6 +197,11 @@ def interactive_viewer(request, pk):
 @sensitive_variables("data", "saved", "email")
 def open_viewer(request, pk):
     account = viewer_account(request, pk)
+    destination = reverse("interactive_viewer", args=[pk])
+    listing_id = request.GET.get("listing") if account.marketplace in GUIDED else None
+    if listing_id:
+        listing_id = str(composer_listing(account, listing_id).pk)
+        destination += f"?listing={listing_id}"
     profile = ""
     craigslist = ""
     saved = None
@@ -187,19 +236,20 @@ def open_viewer(request, pk):
         messages.error(request, "This browser account is linked to a different OfferUp profile.")
         return redirect("interactive_viewer", pk=pk)
     try:
-        start_viewer(request, account, profile=profile, craigslist=craigslist, saved=saved)
+        start_viewer(request, account, profile=profile, craigslist=craigslist, saved=saved, listing_id=listing_id)
     except (ViewerError, ProviderError) as error:
         messages.error(request, str(error))
-    return redirect("interactive_viewer", pk=pk)
+    return redirect(destination)
 
 
 @sensitive_variables("data", "saved")
-def start_viewer(request, account, *, profile="", craigslist="", saved=None):
+def start_viewer(request, account, *, profile="", craigslist="", saved=None, listing_id=None):
     facebook = account.marketplace == Channel.FACEBOOK
+    composer = account.marketplace in GUIDED
     viewers = request.session.get("marketplace_viewers", {})
     old = viewers.pop(account.marketplace, None)
     legacy = request.session.get("browser_viewer", {})
-    if not facebook and not old and not viewers:
+    if not (facebook or composer) and not old and not viewers:
         old = legacy
     if old and old.get("id"):
         request.session["marketplace_viewers"] = viewers
@@ -212,6 +262,8 @@ def start_viewer(request, account, *, profile="", craigslist="", saved=None):
     key = uuid.uuid4().hex
     if facebook:
         viewer_request(key, "start", {"account": account.pk}, facebook=True)
+    elif composer:
+        data = {"composer": account.marketplace}
     elif craigslist:
         data = {"craigslist_identity": craigslist}
     else:
@@ -221,9 +273,11 @@ def start_viewer(request, account, *, profile="", craigslist="", saved=None):
             data["storage"] = decrypt_session(account, saved)
         viewer_request(key, "start", data)
     current = {"account": account.pk, "id": key, "profile": profile or craigslist}
+    if composer:
+        current["listing"] = listing_id
     viewers[account.marketplace] = current
     request.session["marketplace_viewers"] = viewers
-    if not facebook:
+    if not (facebook or composer):
         request.session["browser_viewer"] = current
     return key
 
@@ -269,7 +323,7 @@ def viewer_control(request, pk):
             raise ValueError
         data = json.loads(request.body)
         if not isinstance(data, dict) or data.get("action") not in (
-            "click", "key", "text", "back", "scroll", "pick", "tab", "home",
+            "click", "key", "text", "back", "scroll", "pick", "tab", "home", "composerfill", "composerphotos",
         ):
             raise ValueError
     except (ValueError, RecursionError):
@@ -278,12 +332,30 @@ def viewer_control(request, pk):
         raise Http404
     try:
         payload = {field: value for field, value in data.items() if field != "action"}
+        if data["action"] in {"composerfill", "composerphotos"}:
+            listing = composer_listing(account, request.GET.get("listing"))
+            snapshot = listing.draft.snapshot
+            if data["action"] == "composerfill":
+                field = payload.get("field")
+                if field == "mapped":
+                    fields = {name: {"value": snapshot[name], "label": account.listing_defaults.get(name)}
+                              for name in ("title", "body", "price")}
+                    payload = {"fields": fields}
+                elif isinstance(field, str) and field in {"title", "body", "price"}:
+                    payload = {"field": field, "value": snapshot[field]}
+                else:
+                    return JsonResponse({"error": "Choose an approved listing field."}, status=400)
+            else:
+                photos = file_payloads(listing.item, snapshot["photo_ids"], snapshot["photo_manifest"])
+                payload = {"photos": [{"name": photo["name"], "buffer": b64encode(photo["buffer"]).decode()} for photo in photos]}
         result = account_viewer_request(account, key, data["action"], payload)
         if data["action"] == "pick":
             return JsonResponse({"label": result["label"]})
         return HttpResponse(b64decode(result["image"]), content_type="image/jpeg")
     except ViewerError as error:
         return JsonResponse({"error": str(error), "code": error.code}, status=409)
+    except ProviderError as error:
+        return JsonResponse({"error": str(error)}, status=409)
 
 
 @require_POST
@@ -291,6 +363,8 @@ def viewer_control(request, pk):
 @sensitive_variables("state", "cookie", "result")
 def save_viewer(request, pk):
     account = viewer_account(request, pk)
+    if account.marketplace in GUIDED:
+        raise Http404
     key = viewer_id(request, account)
     if account.marketplace == Channel.FACEBOOK:
         try:
@@ -361,6 +435,6 @@ def close_viewer(request, pk):
     account = viewer_account(request, pk)
     viewer_id(request, account)
     close_viewer_session(request, account)
-    if account.marketplace in {Channel.CRAIGSLIST, Channel.OFFERUP, Channel.FACEBOOK}:
+    if account.marketplace in {Channel.CRAIGSLIST, Channel.OFFERUP, Channel.FACEBOOK, *GUIDED}:
         return redirect("/connections/#browser-integrations")
     return redirect("browser_accounts")

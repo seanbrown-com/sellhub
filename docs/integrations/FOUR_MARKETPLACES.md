@@ -6,11 +6,11 @@
 | --- | --- | --- |
 | Inventory and identity | `Item`, `ListingDraft`, `Listing`, approved revisions and per-marketplace fields | Reuse all four records. Guide the seller through condition, category, measurements and delivery without changing the canonical item. |
 | Publication and reconciliation | `Operation`, audit events, sale state and manual ending jobs | Create an idempotent handoff before the seller leaves Sell Hub. Keep a pending listing until the seller confirms the exact public URL and price or confirms the attempt produced no listing. |
-| Photos | `photo_manifest.approve_photos`, `file_payloads` and the signed-in asset download | Export the exact approved JPEGs in inventory order. The seller uploads the individual files on the marketplace and checks its photo order and completion. |
-| Browser and access | Self-hosted viewer, encrypted sessions, scoped account permissions and a reusable fixture upload adapter | Use links to the official seller surfaces and keep all preparation, audit and reconciliation in Sell Hub. Leave authenticated automation unconfigured for these destinations. |
-| Deployment | Django, Celery, PostgreSQL and Docker Compose | Normal upgrade. Existing sessions and listings retain their schema. No new service, migration, marketplace credential or paid connector is needed for the handoff. |
+| Photos | `photo_manifest.approve_photos`, `file_payloads` and the signed-in asset download | Transfer approved JPEGs in inventory order to the selected marketplace file chooser. Review the marketplace's upload result. The original ZIP handoff is also available. |
+| Browser and access | Self-hosted viewer and scoped account permissions | Open a private composer per seller and listing attempt. Use saved field labels or fill individual fields, then review and submit in the browser. |
+| Deployment | Django, Celery, PostgreSQL and Docker Compose | Add the browser composer overlay to enable preparation. No schema migration or paid connector is needed. |
 
-The Django checkout is the implementation repository. The local Sell Hub reference was read separately and has no ready connector for these four marketplaces. The changes use Sell Hub's existing logic. No upstream source was copied.
+The local Sell Hub reference was read separately. The changes use the Django app's existing logic. No upstream source was copied.
 
 ## Marketplace readiness
 
@@ -36,11 +36,47 @@ The Django checkout is the implementation repository. The local Sell Hub referen
 | [flea](https://github.com/raine/flea/tree/7edb922de772) | MIT | `extension/content.js` is a browser-side bridge. Its tests cover the bridge and CLI. US seller compatibility remains open. |
 | [frogdrop](https://github.com/nowfrog/frogdrop/tree/b312a13b9043) | MIT | `renderer.js` and its IPC handlers manage Vinted draft content and local photos for assisted use. |
 
-## Try the handoff
+## Direct API investigation
+
+The December 6 follow-up searched GitHub for publishing, inventory, and multi-marketplace projects and inspected 23 public source archives. The checks focused on executable create and upload methods, session requirements, documented test coverage, US compatibility, and the repository license.
+
+| Marketplace | Findings |
+| --- | --- |
+| Vinted | [vinted-mcp](https://github.com/figurophobia/vinted-mcp/tree/95233e4) implements photo upload, draft and publication, update, pause, and delete. Its endpoint record comes from Spain, its test transport supplies Spanish fixture responses, and its standard transport impersonates Chrome to get through Cloudflare and DataDome. Its login helper can extract existing browser cookies. [vinted-lister](https://github.com/mithawala/vinted-lister/tree/49f0a8f) has similar transport and session dependencies. [andrijdavid/vinted-mcp](https://github.com/andrijdavid/vinted-mcp/tree/992d476), [vinted-mcp-cli](https://github.com/googlarz/vinted-mcp-cli/tree/a29215e), and [vinted-api-wrapper](https://github.com/Pawikoski/vinted-api-wrapper/tree/96f504c) supplied catalogue, seller, or read patterns. The official [Vinted Pro API](https://pro-docs.svc.vinted.com/) requires allowlisting. |
+| Mercari US | [mercarius](https://github.com/marvinody/mercarius/tree/2f37821) implements public search and [Mercari-API](https://github.com/nicholasc861/Mercari-API/tree/e6d2094) provides item and seller reads. The Browserbase implementation and Baum-Reseller have browser preparation or inventory examples. None of these supplied a US direct publisher. Mercari offers a desktop [cross-listing importer](https://www.mercari.com/us/help_center/article/609/) for existing eBay, Poshmark and Depop listings, creating drafts for the seller to activate. |
+| Poshmark | [phposh](https://github.com/michaelbutler/phposh/tree/6065450) has an MIT license and tests cookie-based inventory, order reads, and existing-item edits using recorded responses. It contains no new-listing and photo-upload pair. [joshdk/posh](https://github.com/joshdk/posh/tree/8754bd9) authenticates but lacks publishing. [kcinnick/posh](https://github.com/kcinnick/posh/tree/c6e372e) and [MB13534/poshmark](https://github.com/MB13534/poshmark/tree/8e11027) cover public reads or engagement actions. |
+| Depop | [Depopped](https://github.com/akimbo7/Depopped/tree/6715536) includes a hardcoded listing mutation with a preexisting picture ID and imitates Depop's mobile client. [Depop-Python-Interface](https://github.com/githubalt/Depop-Python-Interface/tree/53e8ef7) has legacy mobile login, image upload, and product creation, with no observed license or runnable publisher fixtures. [auto-pop-monorepo](https://github.com/ruarim/auto-pop-monorepo/tree/981402a) contains reads and an existing-product refresh. [depopsy](https://github.com/zmrishh/depopsy/tree/8f9ca8b) analyzes JavaScript bundles and is unrelated to seller operations. The [official Selling API](https://partnerapi.depop.com/api-docs/concepts/authentication/) requires partner credentials. |
+
+[Acculister](https://github.com/jennyvothreads/acculister/tree/d0d79f0) contains browser scripts. [crosslisting-website](https://github.com/kiriko00/crosslisting-website/tree/b519540) marks these integrations as planned, and [cross-list-app](https://github.com/lethaldosestudios/cross-list-app/tree/e5145eb) calls its own application backend. The latest archive of [resale-inventory](https://github.com/preston-bernstein/resale-inventory/tree/cf4fefe) still uses browser connectors and describes Depop seller selectors as guesses. None supplied a direct publisher for these four markets.
+
+Single unauthenticated requests without browser impersonation returned these HTTP results:
+
+| Probe | Result |
+| --- | --- |
+| Vinted US composer | 307 to signup |
+| Vinted US internal current-user endpoint | 403 HTML |
+| Mercari US composer | 403 plain text |
+| Poshmark composer | 302 to login |
+| Depop composer and legacy seller-info endpoint | Both 403 HTML |
+
+All 42 upstream Vinted client and automation tests passed using the project's fake transport. Those tests cover ordered photo upload and publication payloads with mocked responses. The plain HTTP probes ran signed out. The investigation used no seller credentials, cookies, draft writes, live publication, or deletion.
+
+## Try browser preparation
+
+1. Deploy the new revision using the existing Compose configuration. Then append `deploy/compose.composers.yaml` to `COMPOSE_FILE` in the deployment's `.env`. Include `deploy/compose.viewer.yaml` once if the deployment does not already use the private viewer. Follow the [private viewer configuration](../BROWSER_WORKFLOWS.md) for its service key. Keep existing Compose files in their current order.
+2. From the install directory, run `docker compose --env-file .env config --quiet` and `docker compose --env-file .env up -d --build --wait`.
+3. Under **Settings → Browser-based integrations → Experimental browser preparation**, add a seller account for the marketplace and confirm permission to use browser preparation. **Listing Setup** saves the site's exact accessible labels for title, description and price. These can also be entered one at a time in the viewer.
+4. In a confirmed item, select the marketplace and choose **Prepare browser listings**. Under **Marketplace listings**, open **Prepare in … browser**. Sign in in that viewer, then use **New listing** if the marketplace lands on a dashboard. The pilot uses a short-lived private browser and requires sign-in again after it expires. Keep the viewer open while working on the listing.
+5. Use **Fill approved fields** with a saved mapping, or click a form field and choose its corresponding fill button. For photos, click the marketplace's **Add photos** control and then **Attach approved photos**. Inspect the marketplace's upload completion, order, category, condition, shipping, and any required fields. Press Publish in the marketplace only after review.
+6. Return to the item and confirm the exact listing URL. The app records owner confirmation and keeps uncertain attempts pending. The manual handoff is available when a challenge, regional form, sign-in provider, single-file uploader, or required field needs a regular local browser. Automatic inventory import, remote status verification, inbox sync and delisting are not part of this pilot.
+
+Run `pytest tests/test_seller_composers.py tests/test_guided_marketplaces.py` to test the browser integration and handoffs. The Chromium fixtures verify form scoping, challenge handling, saved labels, photo order and duplicate prevention. They exercise controlled pages and do not confirm marketplace acceptance. For rollback, remove the composer overlay from `COMPOSE_FILE` and use the standard deployment procedure. Existing listings and pending handoffs use the same records.
+
+## Try the seller handoff
 
 1. In an item with confirmed facts, pricing and photos, use **Edit preview** for any marketplace-specific changes. Select your destinations and choose **Start manual posting**. The button becomes **Publish and start manual posting** when you add API listings. If you select any browser listings, choose **Preview selected**, then **Publish**.
 2. Each guided marketplace gets a pending card under **Marketplace listings**. Open its seller composer, copy the reviewed fields, and expand the photo ZIP to upload the numbered JPEGs.
 3. Check the live listing in your seller account. Paste its public URL into Sell Hub and confirm the asking price. If the submission is uncertain, leave the attempt pending until you've checked your account. The active status is labeled as owner reported.
 4. Use **Record marketplace status** on a linked listing. A seller-confirmed sale opens removal tasks for the other listings. Open an exact listing from its task and confirm removal only after checking its marketplace status.
 
-Use `pytest tests/test_guided_marketplaces.py tests/test_workflow.py` for the Django regression tests. The tests cover approved copy and ordered photos, duplicate submissions, tenant boundaries, late confirmation after a sale and preservation of unknown outcomes. Existing browser fixture tests exercise upload completion independently. Real offer eligibility, browser form filling, remote inventory sync and marketplace verification are still open for each site. Test Vinted US and Mercari first with permitted accounts, then Poshmark reconciliation and Depop own-listing import. Test a real listing from each account and confirm its URL and status before enabling any permitted automated operation. For rollback, use the standard release procedure. An earlier release still exposes the underlying listing rows and manual ending records.
+Use `pytest tests/test_guided_marketplaces.py tests/test_workflow.py` for the Django regression tests. The tests cover approved copy and ordered photos, duplicate submissions, tenant boundaries, late confirmation after a sale and preservation of unknown outcomes. Test Vinted US and Mercari first with permitted accounts. Confirm each listing's URL and status in its seller account before enabling any further automated operation.
